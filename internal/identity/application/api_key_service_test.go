@@ -99,6 +99,13 @@ func (fakeUnitOfWork) WithinTx(ctx context.Context, fn func(context.Context) err
 	return fn(ctx)
 }
 
+func (fakeUnitOfWork) WithinTenantTx(ctx context.Context, tenantID string, fn func(context.Context) error) error {
+	if tenantID == "" {
+		return errors.New("tenant_id is required")
+	}
+	return fn(ctx)
+}
+
 type fixedClock struct{ now time.Time }
 
 func (c fixedClock) Now() time.Time { return c.now }

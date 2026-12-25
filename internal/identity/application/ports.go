@@ -40,6 +40,7 @@ type Authorizer interface {
 // UnitOfWork runs a function inside a database transaction.
 type UnitOfWork interface {
 	WithinTx(ctx context.Context, fn func(ctx context.Context) error) error
+	WithinTenantTx(ctx context.Context, tenantID string, fn func(ctx context.Context) error) error
 }
 
 // Clock returns the current time.

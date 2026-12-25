@@ -70,6 +70,9 @@ func (h *Handler) createPayment(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, http.StatusBadRequest, "INVALID_REQUEST", "Invalid request", err.Error())
 		return
 	}
+	if h.rejectTenantOverride(w, r, principal.TenantID, req.TenantID) {
+		return
+	}
 
 	amount, err := domain.NewMoney(req.Amount.MinorUnits, req.Amount.Currency)
 	if err != nil {
@@ -100,6 +103,9 @@ func (h *Handler) getPayment(w http.ResponseWriter, r *http.Request) {
 	if !h.authorize(w, r, identitydomain.ScopePaymentsRead) {
 		return
 	}
+	if h.rejectTenantOverride(w, r, principal.TenantID, "") {
+		return
+	}
 
 	payment, err := h.service.GetPayment(r.Context(), principal.TenantID, chi.URLParam(r, "id"))
 	if err != nil {
@@ -116,6 +122,9 @@ func (h *Handler) authorizePayment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !h.authorize(w, r, identitydomain.ScopePaymentsWrite) {
+		return
+	}
+	if h.rejectTenantOverride(w, r, principal.TenantID, "") {
 		return
 	}
 
@@ -195,6 +204,9 @@ func (h *Handler) capturePayment(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, http.StatusBadRequest, "INVALID_REQUEST", "Invalid request", err.Error())
 		return
 	}
+	if h.rejectTenantOverride(w, r, principal.TenantID, req.TenantID) {
+		return
+	}
 
 	var amount *domain.Money
 	if req.Amount != nil {
@@ -227,6 +239,9 @@ func (h *Handler) cancelPayment(w http.ResponseWriter, r *http.Request) {
 	if !h.authorize(w, r, identitydomain.ScopePaymentsWrite) {
 		return
 	}
+	if h.rejectTenantOverride(w, r, principal.TenantID, "") {
+		return
+	}
 
 	payment, err := h.service.CancelPayment(r.Context(), application.PaymentOperationCommand{
 		TenantID:  principal.TenantID,
@@ -253,6 +268,9 @@ func (h *Handler) listAttempts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !h.authorize(w, r, identitydomain.ScopePaymentsRead) {
+		return
+	}
+	if h.rejectTenantOverride(w, r, principal.TenantID, "") {
 		return
 	}
 
@@ -344,6 +362,23 @@ func (h *Handler) authorize(w http.ResponseWriter, r *http.Request, action ident
 
 func writeUnauthorized(w http.ResponseWriter, r *http.Request) {
 	writeProblem(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "Unauthorized", "missing or invalid credentials")
+}
+
+// rejectTenantOverride refuses requests that try to select a tenant through
+// the body or query string. The scope always comes from the authenticated
+// principal.
+func (h *Handler) rejectTenantOverride(w http.ResponseWriter, r *http.Request, principalTenantID, bodyTenantID string) bool {
+	if bodyTenantID != "" && bodyTenantID != principalTenantID {
+		writeProblem(w, r, http.StatusBadRequest, "VALIDATION_ERROR", "Validation failed", "tenant_id does not match the authenticated tenant")
+		return true
+	}
+	for _, value := range r.URL.Query()["tenant_id"] {
+		if value != "" && value != principalTenantID {
+			writeProblem(w, r, http.StatusBadRequest, "VALIDATION_ERROR", "Validation failed", "tenant_id does not match the authenticated tenant")
+			return true
+		}
+	}
+	return false
 }
 
 func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) error {

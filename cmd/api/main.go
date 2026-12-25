@@ -30,6 +30,7 @@ import (
 	"github.com/ricardober93/nexo/internal/platform/idgen"
 	"github.com/ricardober93/nexo/internal/platform/postgres"
 	"github.com/ricardober93/nexo/internal/platform/problem"
+	"github.com/ricardober93/nexo/internal/platform/ratelimit"
 	"github.com/ricardober93/nexo/internal/providers"
 	"github.com/ricardober93/nexo/internal/providers/adapters/stub"
 	"github.com/ricardober93/nexo/migrations"
@@ -81,6 +82,11 @@ func run() error {
 		return err
 	}
 	authenticator := identityhttp.NewAuthenticator(verifier, apiKeyService, logger)
+	limiter := ratelimit.NewTokenBucketLimiter(ratelimit.Config{
+		TenantLimit: cfg.RateLimitTenantRequests,
+		APIKeyLimit: cfg.RateLimitAPIKeyRequests,
+		Window:      cfg.RateLimitWindow,
+	})
 
 	gateway, defaultProviderID, err := buildGateway(cfg)
 	if err != nil {
@@ -110,7 +116,7 @@ func run() error {
 
 	server := &http.Server{
 		Addr:              cfg.HTTPAddr,
-		Handler:           buildRouter(cfg, logger, pool, service, authenticator, apiKeyService, authorizer, devIssuer),
+		Handler:           buildRouter(cfg, logger, pool, service, authenticator, apiKeyService, authorizer, devIssuer, limiter),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      30 * time.Second,
@@ -152,6 +158,7 @@ func buildRouter(
 	apiKeyService *identityapplication.APIKeyService,
 	authorizer identityapplication.Authorizer,
 	devIssuer *identityjwt.DevIssuer,
+	limiter ratelimit.RateLimiter,
 ) http.Handler {
 	r := chi.NewRouter()
 	r.Use(httpserver.RequestID)
@@ -182,6 +189,7 @@ func buildRouter(
 
 	r.Route("/v1", func(r chi.Router) {
 		r.Use(authenticator.Middleware)
+		r.Use(ratelimit.Middleware(limiter))
 		paymenthttp.NewHandler(service, logger, authorizer).Register(r)
 		identityhttp.NewAPIKeyHandler(apiKeyService, authorizer, logger).Register(r)
 	})

@@ -30,6 +30,9 @@ func (s *APIKeyStore) querier(ctx context.Context) postgres.DBTX {
 
 // CreateAPIKey inserts a new API key with its hashed secret.
 func (s *APIKeyStore) CreateAPIKey(ctx context.Context, key identitydomain.APIKey, secretHash []byte) error {
+	if err := postgres.RequireTenant(key.TenantID); err != nil {
+		return err
+	}
 	scopes := make([]string, 0, len(key.Scopes))
 	for _, scope := range key.Scopes {
 		scopes = append(scopes, string(scope))
@@ -48,13 +51,33 @@ func (s *APIKeyStore) CreateAPIKey(ctx context.Context, key identitydomain.APIKe
 	return nil
 }
 
-// GetAPIKeyByID returns an API key and its secret hash by global key id.
+// GetAPIKeyByID returns an API key and its secret hash by global key id. This
+// is the pre-authentication lookup and uses the SECURITY DEFINER resolver so
+// the tenant is discovered before a tenant transaction is opened; the direct
+// identity_api_keys table remains protected by RLS.
 func (s *APIKeyStore) GetAPIKeyByID(ctx context.Context, keyID string) (identitydomain.APIKey, []byte, error) {
-	return s.getAPIKey(ctx, `WHERE id = $1`, keyID)
+	if keyID == "" {
+		return identitydomain.APIKey{}, nil, identityapplication.ErrAPIKeyNotFound
+	}
+	row := s.querier(ctx).QueryRow(ctx, `
+		SELECT id, tenant_id, merchant_id, name, prefix, secret_hash, scopes,
+		       created_at, revoked_at, last_used_at
+		FROM identity_resolve_api_key($1)`, keyID)
+	key, hash, err := scanAPIKey(row)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return identitydomain.APIKey{}, nil, identityapplication.ErrAPIKeyNotFound
+	}
+	if err != nil {
+		return identitydomain.APIKey{}, nil, fmt.Errorf("get api key: %w", err)
+	}
+	return key, hash, nil
 }
 
 // GetAPIKey returns an API key scoped to its tenant.
 func (s *APIKeyStore) GetAPIKey(ctx context.Context, tenantID, keyID string) (identitydomain.APIKey, error) {
+	if err := postgres.RequireTenant(tenantID); err != nil {
+		return identitydomain.APIKey{}, err
+	}
 	key, _, err := s.getAPIKey(ctx, `WHERE tenant_id = $1 AND id = $2`, tenantID, keyID)
 	return key, err
 }
@@ -76,6 +99,9 @@ func (s *APIKeyStore) getAPIKey(ctx context.Context, where string, args ...any) 
 
 // RevokeAPIKey marks a key as revoked if it is still active.
 func (s *APIKeyStore) RevokeAPIKey(ctx context.Context, tenantID, keyID string, revokedAt time.Time) (bool, error) {
+	if err := postgres.RequireTenant(tenantID); err != nil {
+		return false, err
+	}
 	tag, err := s.querier(ctx).Exec(ctx, `
 		UPDATE identity_api_keys
 		SET revoked_at = $3
@@ -89,6 +115,9 @@ func (s *APIKeyStore) RevokeAPIKey(ctx context.Context, tenantID, keyID string, 
 
 // UpdateLastUsed records the last successful authentication of a key.
 func (s *APIKeyStore) UpdateLastUsed(ctx context.Context, tenantID, keyID string, usedAt time.Time) error {
+	if err := postgres.RequireTenant(tenantID); err != nil {
+		return err
+	}
 	if _, err := s.querier(ctx).Exec(ctx, `
 		UPDATE identity_api_keys
 		SET last_used_at = $3
@@ -101,6 +130,9 @@ func (s *APIKeyStore) UpdateLastUsed(ctx context.Context, tenantID, keyID string
 
 // ListAPIKeys returns the keys of a tenant, newest first.
 func (s *APIKeyStore) ListAPIKeys(ctx context.Context, tenantID string) ([]identitydomain.APIKey, error) {
+	if err := postgres.RequireTenant(tenantID); err != nil {
+		return nil, err
+	}
 	rows, err := s.querier(ctx).Query(ctx, `
 		SELECT id, tenant_id, merchant_id, name, prefix, secret_hash, scopes,
 		       created_at, revoked_at, last_used_at

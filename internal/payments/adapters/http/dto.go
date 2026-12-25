@@ -14,13 +14,15 @@ type moneyDTO struct {
 }
 
 type createPaymentRequest struct {
+	TenantID   string   `json:"tenant_id,omitempty"`
 	MerchantID string   `json:"merchant_id"`
 	Amount     moneyDTO `json:"amount"`
 	Reference  string   `json:"reference"`
 }
 
 type capturePaymentRequest struct {
-	Amount *moneyDTO `json:"amount"`
+	TenantID string    `json:"tenant_id,omitempty"`
+	Amount   *moneyDTO `json:"amount"`
 }
 
 type paymentResponse struct {

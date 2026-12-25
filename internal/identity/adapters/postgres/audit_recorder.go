@@ -23,6 +23,9 @@ func NewAuditRecorder(pool *pgxpool.Pool) *AuditRecorder {
 
 // Record inserts one audit record.
 func (r *AuditRecorder) Record(ctx context.Context, rec identitydomain.AuditRecord) error {
+	if err := postgres.RequireTenant(rec.TenantID); err != nil {
+		return err
+	}
 	metadata := rec.Metadata
 	if metadata == "" {
 		metadata = "{}"

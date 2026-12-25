@@ -32,6 +32,9 @@ func (r *PaymentRepository) queries(ctx context.Context) *paymentstore.Queries {
 
 // Create inserts a new payment intent.
 func (r *PaymentRepository) Create(ctx context.Context, p domain.PaymentIntent) error {
+	if err := postgres.RequireTenant(p.TenantID); err != nil {
+		return err
+	}
 	err := r.queries(ctx).CreatePayment(ctx, paymentstore.CreatePaymentParams{
 		ID:               p.ID,
 		TenantID:         p.TenantID,
@@ -56,6 +59,9 @@ func (r *PaymentRepository) Create(ctx context.Context, p domain.PaymentIntent) 
 
 // Get returns a payment scoped to its tenant.
 func (r *PaymentRepository) Get(ctx context.Context, tenantID, id string) (domain.PaymentIntent, error) {
+	if err := postgres.RequireTenant(tenantID); err != nil {
+		return domain.PaymentIntent{}, err
+	}
 	row, err := r.queries(ctx).GetPayment(ctx, paymentstore.GetPaymentParams{TenantID: tenantID, ID: id})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.PaymentIntent{}, application.ErrPaymentNotFound
@@ -68,6 +74,9 @@ func (r *PaymentRepository) Get(ctx context.Context, tenantID, id string) (domai
 
 // GetForUpdate locks and returns a payment inside the current transaction.
 func (r *PaymentRepository) GetForUpdate(ctx context.Context, tenantID, id string) (domain.PaymentIntent, error) {
+	if err := postgres.RequireTenant(tenantID); err != nil {
+		return domain.PaymentIntent{}, err
+	}
 	row, err := r.queries(ctx).GetPaymentForUpdate(ctx, paymentstore.GetPaymentForUpdateParams{TenantID: tenantID, ID: id})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.PaymentIntent{}, application.ErrPaymentNotFound
@@ -80,6 +89,9 @@ func (r *PaymentRepository) GetForUpdate(ctx context.Context, tenantID, id strin
 
 // Update applies an optimistic-concurrency update.
 func (r *PaymentRepository) Update(ctx context.Context, p domain.PaymentIntent, expectedVersion int64) error {
+	if err := postgres.RequireTenant(p.TenantID); err != nil {
+		return err
+	}
 	affected, err := r.queries(ctx).UpdatePayment(ctx, paymentstore.UpdatePaymentParams{
 		TenantID:         p.TenantID,
 		ID:               p.ID,

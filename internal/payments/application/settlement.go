@@ -41,7 +41,7 @@ func settleAttemptTx(
 	completion *attemptCompletion,
 ) (domain.PaymentIntent, error) {
 	var settled domain.PaymentIntent
-	err := deps.uow.WithinTx(ctx, func(ctx context.Context) error {
+	err := deps.uow.WithinTenantTx(ctx, tenantID, func(ctx context.Context) error {
 		payment, err := deps.payments.GetForUpdate(ctx, tenantID, paymentID)
 		if err != nil {
 			return err

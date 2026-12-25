@@ -146,7 +146,7 @@ func (s *RecoveryService) recoverRecord(ctx context.Context, rec IdempotencyReco
 		return s.releaseUnknown(ctx, rec)
 	}
 
-	payment, err := s.payments.Get(ctx, rec.TenantID, rec.ResourceID)
+	payment, err := s.getPayment(ctx, rec.TenantID, rec.ResourceID)
 	if err != nil {
 		if errors.Is(err, ErrPaymentNotFound) {
 			return s.releaseUnknown(ctx, rec)
@@ -167,7 +167,7 @@ func (s *RecoveryService) recoverRecord(ctx context.Context, rec IdempotencyReco
 	if attemptID == "" {
 		return s.releaseUnknown(ctx, rec)
 	}
-	op, err := s.providerOps.GetByAttempt(ctx, rec.TenantID, attemptID)
+	op, err := s.getProviderOperation(ctx, rec.TenantID, attemptID)
 	if err != nil {
 		if errors.Is(err, ErrProviderOperationNotFound) {
 			return s.releaseUnknown(ctx, rec)
@@ -240,7 +240,7 @@ func (s *RecoveryService) retryOperation(ctx context.Context, rec IdempotencyRec
 func (s *RecoveryService) settleResolved(ctx context.Context, rec IdempotencyRecord, payment domain.PaymentIntent, op ProviderOperation, result domain.AttemptResult, retried bool) (recoveryOutcome, error) {
 	if _, err := s.settle(ctx, rec, payment, op, result); err != nil {
 		if errors.Is(err, domain.ErrInvalidTransition) {
-			current, getErr := s.payments.Get(ctx, rec.TenantID, rec.ResourceID)
+			current, getErr := s.getPayment(ctx, rec.TenantID, rec.ResourceID)
 			if getErr == nil && current.Status != domain.PaymentProcessing {
 				if _, completeErr := s.completeStoredResponse(ctx, rec, current); completeErr != nil {
 					return recoveryOutcome{}, completeErr
@@ -280,7 +280,7 @@ func (s *RecoveryService) completeStoredResponse(ctx context.Context, rec Idempo
 	if err != nil {
 		return domain.PaymentIntent{}, err
 	}
-	err = s.uow.WithinTx(ctx, func(ctx context.Context) error {
+	err = s.uow.WithinTenantTx(ctx, rec.TenantID, func(ctx context.Context) error {
 		if err := s.idempotency.Complete(ctx, rec.TenantID, rec.Operation, rec.Key, response); err != nil {
 			if errors.Is(err, ErrIdempotencyRecordNotFound) {
 				return nil
@@ -304,10 +304,39 @@ func (s *RecoveryService) releaseUnknown(ctx context.Context, rec IdempotencyRec
 
 func (s *RecoveryService) release(ctx context.Context, rec IdempotencyRecord) error {
 	leaseUntil := s.clock.Now().Add(s.retryDelay)
-	if err := s.idempotency.Release(ctx, rec.TenantID, rec.Operation, rec.Key, s.ownerID, leaseUntil); err != nil {
+	err := s.uow.WithinTenantTx(ctx, rec.TenantID, func(ctx context.Context) error {
+		return s.idempotency.Release(ctx, rec.TenantID, rec.Operation, rec.Key, s.ownerID, leaseUntil)
+	})
+	if err != nil {
 		return fmt.Errorf("release idempotency lease: %w", err)
 	}
 	return nil
+}
+
+func (s *RecoveryService) getPayment(ctx context.Context, tenantID, paymentID string) (domain.PaymentIntent, error) {
+	var payment domain.PaymentIntent
+	err := s.uow.WithinTenantTx(ctx, tenantID, func(ctx context.Context) error {
+		var getErr error
+		payment, getErr = s.payments.Get(ctx, tenantID, paymentID)
+		return getErr
+	})
+	if err != nil {
+		return domain.PaymentIntent{}, err
+	}
+	return payment, nil
+}
+
+func (s *RecoveryService) getProviderOperation(ctx context.Context, tenantID, attemptID string) (ProviderOperation, error) {
+	var op ProviderOperation
+	err := s.uow.WithinTenantTx(ctx, tenantID, func(ctx context.Context) error {
+		var getErr error
+		op, getErr = s.providerOps.GetByAttempt(ctx, tenantID, attemptID)
+		return getErr
+	})
+	if err != nil {
+		return ProviderOperation{}, err
+	}
+	return op, nil
 }
 
 func (s *RecoveryService) observe(report RecoveryReport) {

@@ -15,7 +15,7 @@ implemented_by:
     name: "DeepSeek V4.1 Flash"
     version: "1214"
     reasoning_effort: "high"
-last_implementation_at: "2026-12-25T20:48:35Z"
+last_implementation_at: "2026-12-25T21:23:59Z"
 ---
 
 # Seguridad multi-tenant
@@ -120,16 +120,16 @@ type RateLimiter interface { Allow(tenantID, keyID string) (allowed bool, retryA
 - `tests/integration/rate_limit_test.go`: al superar el limite responde 429 con `Retry-After`; el consumo de un tenant no afecta a otro.
 - `internal/platform/observability/redaction_test.go`: Authorization, X-API-Key y tokens aparecen redactados en logs y errores.
 
-- [ ] Hacer obligatorio el `tenant_id` en los repositorios de todos los modulos y derivarlo siempre del `Principal` en los handlers.
-- [ ] Implementar `WithinTenantTx` y aplicar las politicas RLS en todas las tablas con datos de tenant.
-- [ ] Devolver 404 en recursos de otro tenant y rechazar o ignorar un `tenant_id` distinto al autenticado en el cuerpo o la query.
-- [ ] Implementar el limitador de tasa por tenant y API key con cabeceras de reintento.
-- [ ] Redactar cabeceras y campos sensibles en logs, trazas y respuestas de error.
-- [ ] Escribir las pruebas de integracion de aislamiento, RLS, limites de tasa y redaccion con Testcontainers.
-- [ ] Verificar typecheck, lint y todas las suites de pruebas con los comandos de verificacion del proyecto, y comprobar el comportamiento de la fase en la app en ejecucion. Corregir los problemas si los hay.
+- [x] Hacer obligatorio el `tenant_id` en los repositorios de todos los modulos y derivarlo siempre del `Principal` en los handlers.
+- [x] Implementar `WithinTenantTx` y aplicar las politicas RLS en todas las tablas con datos de tenant.
+- [x] Devolver 404 en recursos de otro tenant y rechazar o ignorar un `tenant_id` distinto al autenticado en el cuerpo o la query.
+- [x] Implementar el limitador de tasa por tenant y API key con cabeceras de reintento.
+- [x] Redactar cabeceras y campos sensibles en logs, trazas y respuestas de error.
+- [x] Escribir las pruebas de integracion de aislamiento, RLS, limites de tasa y redaccion con Testcontainers.
+- [x] Verificar typecheck, lint y todas las suites de pruebas con los comandos de verificacion del proyecto, y comprobar el comportamiento de la fase en la app en ejecucion. Corregir los problemas si los hay.
 
 ## Next step
 
-Run `/openspec-apply-change` to implement the next phase: Phase 2 (Aislamiento por tenant, RLS y limites).
+All phases are implemented. Review the change and archive it with `/opsx-archive` (or `/openspec-archive-change`).
 
 Cada tenant en su casa y cada secreto bajo llave. 🐢 💨

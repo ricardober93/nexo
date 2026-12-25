@@ -38,6 +38,7 @@ func (h *APIKeyHandler) Register(r chi.Router) {
 }
 
 type createAPIKeyRequest struct {
+	TenantID   string   `json:"tenant_id,omitempty"`
 	MerchantID string   `json:"merchant_id"`
 	Name       string   `json:"name"`
 	Scopes     []string `json:"scopes"`
@@ -70,6 +71,9 @@ func (h *APIKeyHandler) list(w http.ResponseWriter, r *http.Request) {
 		writeUnauthorized(w, r)
 		return
 	}
+	if rejectTenantOverride(w, r, principal.TenantID, "") {
+		return
+	}
 	keys, err := h.service.List(r.Context(), principal.TenantID)
 	if err != nil {
 		h.writeError(w, r, err)
@@ -91,6 +95,9 @@ func (h *APIKeyHandler) create(w http.ResponseWriter, r *http.Request) {
 	var req createAPIKeyRequest
 	if err := decodeJSON(w, r, &req); err != nil {
 		writeProblem(w, r, http.StatusBadRequest, "INVALID_REQUEST", "Invalid request", err.Error())
+		return
+	}
+	if rejectTenantOverride(w, r, principal.TenantID, req.TenantID) {
 		return
 	}
 	scopes := make([]identitydomain.Scope, 0, len(req.Scopes))
@@ -115,6 +122,9 @@ func (h *APIKeyHandler) revoke(w http.ResponseWriter, r *http.Request) {
 	principal, ok := auth.PrincipalFrom(r.Context())
 	if !ok {
 		writeUnauthorized(w, r)
+		return
+	}
+	if rejectTenantOverride(w, r, principal.TenantID, "") {
 		return
 	}
 	if err := h.service.Revoke(r.Context(), principal.TenantID, chi.URLParam(r, "id"), principal.Subject); err != nil {
@@ -171,6 +181,23 @@ func writeProblem(w http.ResponseWriter, r *http.Request, status int, code, titl
 		Title:  title,
 		Detail: detail,
 	})
+}
+
+// rejectTenantOverride refuses requests that try to select a tenant through
+// the body or query string. The scope always comes from the authenticated
+// principal.
+func rejectTenantOverride(w http.ResponseWriter, r *http.Request, principalTenantID, bodyTenantID string) bool {
+	if bodyTenantID != "" && bodyTenantID != principalTenantID {
+		writeProblem(w, r, http.StatusBadRequest, "VALIDATION_ERROR", "Validation failed", "tenant_id does not match the authenticated tenant")
+		return true
+	}
+	for _, value := range r.URL.Query()["tenant_id"] {
+		if value != "" && value != principalTenantID {
+			writeProblem(w, r, http.StatusBadRequest, "VALIDATION_ERROR", "Validation failed", "tenant_id does not match the authenticated tenant")
+			return true
+		}
+	}
+	return false
 }
 
 func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) error {

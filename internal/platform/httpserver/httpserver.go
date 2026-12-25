@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/ricardober93/nexo/internal/platform/auth"
+	"github.com/ricardober93/nexo/internal/platform/observability"
 	"github.com/ricardober93/nexo/internal/platform/problem"
 )
 
@@ -37,7 +38,8 @@ func NewLogger(level, service string) *slog.Logger {
 	default:
 		lvl = slog.LevelInfo
 	}
-	return slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: lvl})).With("service", service)
+	handler := slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: lvl})
+	return slog.New(observability.NewRedactingHandler(handler)).With("service", service)
 }
 
 // RequestID reads X-Request-Id or generates one and stores it in the context.

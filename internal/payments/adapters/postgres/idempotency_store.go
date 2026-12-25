@@ -19,11 +19,12 @@ const idempotencyPollInterval = 25 * time.Millisecond
 // IdempotencyStore implements application.IdempotencyStore over PostgreSQL.
 type IdempotencyStore struct {
 	pool *pgxpool.Pool
+	uow  *postgres.UnitOfWork
 }
 
 // NewIdempotencyStore builds the store over a pgx pool.
 func NewIdempotencyStore(pool *pgxpool.Pool) *IdempotencyStore {
-	return &IdempotencyStore{pool: pool}
+	return &IdempotencyStore{pool: pool, uow: postgres.NewUnitOfWork(pool)}
 }
 
 func (s *IdempotencyStore) queries(ctx context.Context) *paymentstore.Queries {
@@ -33,6 +34,9 @@ func (s *IdempotencyStore) queries(ctx context.Context) *paymentstore.Queries {
 // Reserve inserts an IN_PROGRESS record or returns the existing one when the
 // composite primary key is already taken.
 func (s *IdempotencyStore) Reserve(ctx context.Context, rec application.IdempotencyRecord) (application.IdempotencyRecord, bool, error) {
+	if err := postgres.RequireTenant(rec.TenantID); err != nil {
+		return application.IdempotencyRecord{}, false, err
+	}
 	q := s.queries(ctx)
 	row, err := q.ReserveIdempotencyKey(ctx, paymentstore.ReserveIdempotencyKeyParams{
 		TenantID:       rec.TenantID,
@@ -65,6 +69,9 @@ func (s *IdempotencyStore) Reserve(ctx context.Context, rec application.Idempote
 
 // Complete stores the response snapshot and marks the record COMPLETED.
 func (s *IdempotencyStore) Complete(ctx context.Context, tenantID, operation, key string, resp application.StoredResponse) error {
+	if err := postgres.RequireTenant(tenantID); err != nil {
+		return err
+	}
 	affected, err := s.queries(ctx).CompleteIdempotencyKey(ctx, paymentstore.CompleteIdempotencyKeyParams{
 		TenantID:            tenantID,
 		Operation:           operation,
@@ -84,6 +91,9 @@ func (s *IdempotencyStore) Complete(ctx context.Context, tenantID, operation, ke
 
 // Get returns the idempotency record for the given scope.
 func (s *IdempotencyStore) Get(ctx context.Context, tenantID, operation, key string) (application.IdempotencyRecord, error) {
+	if err := postgres.RequireTenant(tenantID); err != nil {
+		return application.IdempotencyRecord{}, err
+	}
 	row, err := s.queries(ctx).GetIdempotencyKey(ctx, paymentstore.GetIdempotencyKeyParams{
 		TenantID:       tenantID,
 		Operation:      operation,
@@ -99,10 +109,19 @@ func (s *IdempotencyStore) Get(ctx context.Context, tenantID, operation, key str
 }
 
 // WaitForCompletion polls the record until it is COMPLETED, the deadline
-// passes or the context is cancelled.
+// passes or the context is cancelled. Each poll runs in its own short tenant
+// transaction so waiting never holds a connection open.
 func (s *IdempotencyStore) WaitForCompletion(ctx context.Context, tenantID, operation, key string, until time.Time) (application.IdempotencyRecord, error) {
+	if err := postgres.RequireTenant(tenantID); err != nil {
+		return application.IdempotencyRecord{}, err
+	}
 	for {
-		rec, err := s.Get(ctx, tenantID, operation, key)
+		var rec application.IdempotencyRecord
+		err := s.uow.WithinTenantTx(ctx, tenantID, func(ctx context.Context) error {
+			var getErr error
+			rec, getErr = s.Get(ctx, tenantID, operation, key)
+			return getErr
+		})
 		if err != nil {
 			return application.IdempotencyRecord{}, err
 		}
@@ -148,6 +167,9 @@ func (s *IdempotencyStore) ClaimExpired(ctx context.Context, now time.Time, owne
 
 // Release renews the lease of a record only when ownerID still owns it.
 func (s *IdempotencyStore) Release(ctx context.Context, tenantID, operation, key, ownerID string, leaseExpiresAt time.Time) error {
+	if err := postgres.RequireTenant(tenantID); err != nil {
+		return err
+	}
 	_, err := s.queries(ctx).ReleaseIdempotencyKeyLease(ctx, paymentstore.ReleaseIdempotencyKeyLeaseParams{
 		TenantID:       tenantID,
 		Operation:      operation,

@@ -156,6 +156,13 @@ func (u *fakeUnitOfWork) WithinTx(ctx context.Context, fn func(context.Context) 
 	return fn(ctx)
 }
 
+func (u *fakeUnitOfWork) WithinTenantTx(ctx context.Context, tenantID string, fn func(context.Context) error) error {
+	if tenantID == "" {
+		return errors.New("tenant_id is required")
+	}
+	return u.WithinTx(ctx, fn)
+}
+
 type fakeGateway struct {
 	calls            []providers.AuthorizeRequest
 	results          []providers.OperationResult

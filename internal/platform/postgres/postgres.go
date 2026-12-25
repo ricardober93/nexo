@@ -4,6 +4,7 @@ package postgres
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -11,6 +12,14 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+// ErrTenantRequired is returned when a tenant-scoped operation is called
+// without a tenant identifier.
+var ErrTenantRequired = errors.New("tenant_id is required")
+
+// ErrTenantMismatch is returned when a transaction already bound to one tenant
+// is reused for a different tenant.
+var ErrTenantMismatch = errors.New("transaction is bound to another tenant")
 
 // DBTX is the subset of pgx used by repositories. Both *pgxpool.Pool and
 // pgx.Tx satisfy it.
@@ -20,7 +29,20 @@ type DBTX interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
+type txState struct {
+	tx       pgx.Tx
+	tenantID string
+}
+
 type txKey struct{}
+
+// RequireTenant validates that a repository operation received a tenant.
+func RequireTenant(tenantID string) error {
+	if tenantID == "" {
+		return ErrTenantRequired
+	}
+	return nil
+}
 
 // NewPool creates a pgx pool and verifies connectivity.
 func NewPool(ctx context.Context, databaseURL string) (*pgxpool.Pool, error) {
@@ -75,7 +97,7 @@ func NewUnitOfWork(pool *pgxpool.Pool) *UnitOfWork {
 // WithinTx begins a transaction, injects it into the context and commits when
 // fn returns nil. Any error rolls the transaction back.
 func (u *UnitOfWork) WithinTx(ctx context.Context, fn func(ctx context.Context) error) error {
-	if _, ok := ctx.Value(txKey{}).(pgx.Tx); ok {
+	if _, ok := ctx.Value(txKey{}).(txState); ok {
 		return fn(ctx)
 	}
 	tx, err := u.pool.BeginTx(ctx, pgx.TxOptions{})
@@ -84,7 +106,49 @@ func (u *UnitOfWork) WithinTx(ctx context.Context, fn func(ctx context.Context) 
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	if err := fn(context.WithValue(ctx, txKey{}, tx)); err != nil {
+	if err := fn(context.WithValue(ctx, txKey{}, txState{tx: tx})); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit transaction: %w", err)
+	}
+	return nil
+}
+
+// WithinTenantTx begins a transaction, sets app.tenant_id locally for the
+// transaction (so RLS policies can enforce tenant isolation), injects the
+// transaction into the context and commits when fn returns nil. Any error
+// rolls the transaction back. Nested calls for the same tenant reuse the
+// current transaction; a different tenant is rejected.
+func (u *UnitOfWork) WithinTenantTx(ctx context.Context, tenantID string, fn func(ctx context.Context) error) error {
+	if err := RequireTenant(tenantID); err != nil {
+		return err
+	}
+	if state, ok := ctx.Value(txKey{}).(txState); ok {
+		switch state.tenantID {
+		case tenantID:
+			return fn(ctx)
+		case "":
+			if _, err := state.tx.Exec(ctx, `SELECT set_config('app.tenant_id', $1, true)`, tenantID); err != nil {
+				return fmt.Errorf("set tenant context: %w", err)
+			}
+			bound := txState{tx: state.tx, tenantID: tenantID}
+			return fn(context.WithValue(ctx, txKey{}, bound))
+		default:
+			return ErrTenantMismatch
+		}
+	}
+	tx, err := u.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return fmt.Errorf("begin transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if _, err := tx.Exec(ctx, `SELECT set_config('app.tenant_id', $1, true)`, tenantID); err != nil {
+		return fmt.Errorf("set tenant context: %w", err)
+	}
+	state := txState{tx: tx, tenantID: tenantID}
+	if err := fn(context.WithValue(ctx, txKey{}, state)); err != nil {
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -95,8 +159,8 @@ func (u *UnitOfWork) WithinTx(ctx context.Context, fn func(ctx context.Context) 
 
 // Querier returns the transaction stored in the context or the pool.
 func Querier(ctx context.Context, pool *pgxpool.Pool) DBTX {
-	if tx, ok := ctx.Value(txKey{}).(pgx.Tx); ok {
-		return tx
+	if state, ok := ctx.Value(txKey{}).(txState); ok {
+		return state.tx
 	}
 	return pool
 }

@@ -57,6 +57,8 @@ curl -s -X POST http://localhost:8080/v1/payments/<payment_id>/authorize \
 
 La gestion de API keys de comercio es solo para rol `admin`: `POST /v1/api-keys`, `GET /v1/api-keys` y `DELETE /v1/api-keys/{id}`. El secreto se muestra una sola vez; despues se usa con `X-API-Key`.
 
+El tenant se deriva siempre del principal autenticado: un `tenant_id` distinto en el cuerpo o la query se rechaza con 400, los recursos de otro tenant responden 404 y las tablas con datos de tenant tienen RLS con `SET LOCAL app.tenant_id` por transaccion (`WithinTenantTx`). Los limites de tasa en proceso se configuran con `NEXO_RATE_LIMIT_REQUESTS` (por tenant, 600 por defecto), `NEXO_RATE_LIMIT_API_KEY_REQUESTS` (por API key; si no se define usa el limite de tenant) y `NEXO_RATE_LIMIT_WINDOW_MS` (60000 por defecto); al excederlos se responde 429 con `Retry-After`, `X-RateLimit-Limit` y `X-RateLimit-Remaining`. Los logs y errores redactan `Authorization`, `X-API-Key`, tokens JWT y secretos `nexo_sk_...`.
+
 ## Verificacion
 
 ```bash
@@ -74,7 +76,7 @@ cmd/provider-simulator/  # simulador de proveedores (alpha-pay, beta-pay, gamma-
 internal/
   payments/              # dominio, aplicacion y adaptadores de pagos
   providers/             # puerto de proveedor y stub
-  identity/              # autenticacion de desarrollo (OIDC/API keys llegan en multi-tenant-security)
+  identity/              # JWT/JWKS, API keys, RBAC y auditoria
   platform/              # infraestructura tecnica
 migrations/              # migraciones Goose
 contracts/openapi/       # contrato HTTP

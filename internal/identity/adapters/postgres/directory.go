@@ -6,6 +6,8 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/ricardober93/nexo/internal/platform/postgres"
 )
 
 // MerchantDirectory answers whether a merchant belongs to a tenant. It
@@ -21,8 +23,11 @@ func NewMerchantDirectory(pool *pgxpool.Pool) *MerchantDirectory {
 
 // Exists reports whether merchantID exists for tenantID.
 func (d *MerchantDirectory) Exists(ctx context.Context, tenantID, merchantID string) (bool, error) {
+	if err := postgres.RequireTenant(tenantID); err != nil {
+		return false, err
+	}
 	var exists bool
-	err := d.pool.QueryRow(ctx,
+	err := postgres.Querier(ctx, d.pool).QueryRow(ctx,
 		`SELECT EXISTS (SELECT 1 FROM identity_merchants WHERE tenant_id = $1 AND id = $2)`,
 		tenantID, merchantID,
 	).Scan(&exists)

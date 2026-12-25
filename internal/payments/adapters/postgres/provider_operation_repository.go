@@ -30,6 +30,9 @@ func (r *ProviderOperationRepository) queries(ctx context.Context) *paymentstore
 
 // Create inserts a new PENDING provider operation.
 func (r *ProviderOperationRepository) Create(ctx context.Context, op application.ProviderOperation) error {
+	if err := postgres.RequireTenant(op.TenantID); err != nil {
+		return err
+	}
 	err := r.queries(ctx).CreateProviderOperation(ctx, paymentstore.CreateProviderOperationParams{
 		ID:                op.ID,
 		TenantID:          op.TenantID,
@@ -55,6 +58,9 @@ func (r *ProviderOperationRepository) Create(ctx context.Context, op application
 // Missing rows are tolerated so in-flight attempts created before this record
 // existed can still settle.
 func (r *ProviderOperationRepository) FinishByAttempt(ctx context.Context, tenantID, attemptID string, state application.ProviderOperationState, providerReference, errorClass string, finishedAt time.Time) error {
+	if err := postgres.RequireTenant(tenantID); err != nil {
+		return err
+	}
 	_, err := r.queries(ctx).FinishProviderOperationByAttempt(ctx, paymentstore.FinishProviderOperationByAttemptParams{
 		TenantID:          tenantID,
 		AttemptID:         attemptID,
@@ -71,6 +77,9 @@ func (r *ProviderOperationRepository) FinishByAttempt(ctx context.Context, tenan
 
 // GetByAttempt returns the provider operation of an attempt.
 func (r *ProviderOperationRepository) GetByAttempt(ctx context.Context, tenantID, attemptID string) (application.ProviderOperation, error) {
+	if err := postgres.RequireTenant(tenantID); err != nil {
+		return application.ProviderOperation{}, err
+	}
 	row, err := r.queries(ctx).GetProviderOperationByAttempt(ctx, paymentstore.GetProviderOperationByAttemptParams{
 		TenantID:  tenantID,
 		AttemptID: attemptID,

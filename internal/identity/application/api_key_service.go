@@ -70,14 +70,6 @@ func (s *APIKeyService) Create(ctx context.Context, cmd CreateAPIKeyCommand) (id
 	if err != nil {
 		return identitydomain.APIKey{}, "", err
 	}
-	exists, err := s.merchants.Exists(ctx, cmd.TenantID, cmd.MerchantID)
-	if err != nil {
-		return identitydomain.APIKey{}, "", err
-	}
-	if !exists {
-		return identitydomain.APIKey{}, "", fmt.Errorf("%w: %s", ErrMerchantNotFound, cmd.MerchantID)
-	}
-
 	keyID, err := randomKeyID()
 	if err != nil {
 		return identitydomain.APIKey{}, "", fmt.Errorf("generate api key id: %w", err)
@@ -115,7 +107,14 @@ func (s *APIKeyService) Create(ctx context.Context, cmd CreateAPIKeyCommand) (id
 		return identitydomain.APIKey{}, "", fmt.Errorf("encode audit metadata: %w", err)
 	}
 
-	err = s.uow.WithinTx(ctx, func(ctx context.Context) error {
+	err = s.uow.WithinTenantTx(ctx, cmd.TenantID, func(ctx context.Context) error {
+		exists, err := s.merchants.Exists(ctx, cmd.TenantID, cmd.MerchantID)
+		if err != nil {
+			return err
+		}
+		if !exists {
+			return fmt.Errorf("%w: %s", ErrMerchantNotFound, cmd.MerchantID)
+		}
 		if err := s.store.CreateAPIKey(ctx, key, hash); err != nil {
 			return err
 		}
@@ -145,7 +144,7 @@ func (s *APIKeyService) Revoke(ctx context.Context, tenantID, keyID, actor strin
 		actor = "system"
 	}
 	now := s.clock.Now().UTC()
-	return s.uow.WithinTx(ctx, func(ctx context.Context) error {
+	return s.uow.WithinTenantTx(ctx, tenantID, func(ctx context.Context) error {
 		key, err := s.store.GetAPIKey(ctx, tenantID, keyID)
 		if err != nil {
 			return err
@@ -198,7 +197,10 @@ func (s *APIKeyService) Authenticate(ctx context.Context, rawKey string) (identi
 		return identitydomain.Principal{}, ErrInvalidAPIKey
 	}
 	now := s.clock.Now().UTC()
-	if err := s.store.UpdateLastUsed(ctx, key.TenantID, key.ID, now); err != nil {
+	err = s.uow.WithinTenantTx(ctx, key.TenantID, func(ctx context.Context) error {
+		return s.store.UpdateLastUsed(ctx, key.TenantID, key.ID, now)
+	})
+	if err != nil {
 		return identitydomain.Principal{}, err
 	}
 	return identitydomain.Principal{
@@ -215,7 +217,16 @@ func (s *APIKeyService) List(ctx context.Context, tenantID string) ([]identitydo
 	if tenantID == "" {
 		return nil, fmt.Errorf("%w: tenant is required", ErrInvalidArgument)
 	}
-	return s.store.ListAPIKeys(ctx, tenantID)
+	var keys []identitydomain.APIKey
+	err := s.uow.WithinTenantTx(ctx, tenantID, func(ctx context.Context) error {
+		var listErr error
+		keys, listErr = s.store.ListAPIKeys(ctx, tenantID)
+		return listErr
+	})
+	if err != nil {
+		return nil, err
+	}
+	return keys, nil
 }
 
 func parseRawAPIKey(raw string) (string, string, error) {

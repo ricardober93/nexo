@@ -31,6 +31,9 @@ func (r *AttemptRepository) queries(ctx context.Context) *paymentstore.Queries {
 
 // Create inserts a new PENDING attempt.
 func (r *AttemptRepository) Create(ctx context.Context, a domain.PaymentAttempt) error {
+	if err := postgres.RequireTenant(a.TenantID); err != nil {
+		return err
+	}
 	err := r.queries(ctx).CreateAttempt(ctx, paymentstore.CreateAttemptParams{
 		ID:                a.ID,
 		TenantID:          a.TenantID,
@@ -55,6 +58,9 @@ func (r *AttemptRepository) Create(ctx context.Context, a domain.PaymentAttempt)
 
 // GetForUpdate locks and returns an attempt inside the current transaction.
 func (r *AttemptRepository) GetForUpdate(ctx context.Context, tenantID, id string) (domain.PaymentAttempt, error) {
+	if err := postgres.RequireTenant(tenantID); err != nil {
+		return domain.PaymentAttempt{}, err
+	}
 	row, err := r.queries(ctx).GetAttemptForUpdate(ctx, paymentstore.GetAttemptForUpdateParams{TenantID: tenantID, ID: id})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.PaymentAttempt{}, application.ErrAttemptNotFound
@@ -67,6 +73,9 @@ func (r *AttemptRepository) GetForUpdate(ctx context.Context, tenantID, id strin
 
 // Update stores the outcome of an attempt.
 func (r *AttemptRepository) Update(ctx context.Context, a domain.PaymentAttempt) error {
+	if err := postgres.RequireTenant(a.TenantID); err != nil {
+		return err
+	}
 	affected, err := r.queries(ctx).UpdateAttempt(ctx, paymentstore.UpdateAttemptParams{
 		TenantID:          a.TenantID,
 		ID:                a.ID,
@@ -86,6 +95,9 @@ func (r *AttemptRepository) Update(ctx context.Context, a domain.PaymentAttempt)
 
 // ListByPayment returns attempts ordered chronologically using keyset pagination.
 func (r *AttemptRepository) ListByPayment(ctx context.Context, tenantID, paymentID string, after *application.AttemptCursor, limit int) ([]domain.PaymentAttempt, error) {
+	if err := postgres.RequireTenant(tenantID); err != nil {
+		return nil, err
+	}
 	q := r.queries(ctx)
 	var (
 		rows []paymentstore.PaymentsAttempt

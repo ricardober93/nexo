@@ -139,14 +139,6 @@ func (s *PaymentService) CreatePayment(ctx context.Context, cmd CreatePaymentCom
 		return PaymentResult{}, err
 	}
 
-	exists, err := s.merchants.Exists(ctx, cmd.TenantID, cmd.MerchantID)
-	if err != nil {
-		return PaymentResult{}, err
-	}
-	if !exists {
-		return PaymentResult{}, fmt.Errorf("%w: %s", ErrMerchantNotFound, cmd.MerchantID)
-	}
-
 	now := s.clock.Now()
 	paymentID := s.ids.NewID("pay")
 	var (
@@ -154,7 +146,14 @@ func (s *PaymentService) CreatePayment(ctx context.Context, cmd CreatePaymentCom
 		existing IdempotencyRecord
 		found    bool
 	)
-	err = s.uow.WithinTx(ctx, func(ctx context.Context) error {
+	err = s.uow.WithinTenantTx(ctx, cmd.TenantID, func(ctx context.Context) error {
+		exists, err := s.merchants.Exists(ctx, cmd.TenantID, cmd.MerchantID)
+		if err != nil {
+			return err
+		}
+		if !exists {
+			return fmt.Errorf("%w: %s", ErrMerchantNotFound, cmd.MerchantID)
+		}
 		leaseUntil := now.Add(s.idempotencyLease)
 		existingRecord, created, err := s.idempotency.Reserve(ctx, IdempotencyRecord{
 			TenantID:       cmd.TenantID,
@@ -244,7 +243,7 @@ func (s *PaymentService) AuthorizePayment(ctx context.Context, cmd AuthorizePaym
 		existing IdempotencyRecord
 		found    bool
 	)
-	err = s.uow.WithinTx(ctx, func(ctx context.Context) error {
+	err = s.uow.WithinTenantTx(ctx, cmd.TenantID, func(ctx context.Context) error {
 		leaseUntil := now.Add(s.idempotencyLease)
 		existingRecord, created, err := s.idempotency.Reserve(ctx, IdempotencyRecord{
 			TenantID:       cmd.TenantID,
@@ -368,7 +367,7 @@ func (s *PaymentService) CapturePayment(ctx context.Context, cmd CapturePaymentC
 	now := s.clock.Now()
 
 	var reserved domain.PaymentIntent
-	err := s.uow.WithinTx(ctx, func(ctx context.Context) error {
+	err := s.uow.WithinTenantTx(ctx, cmd.TenantID, func(ctx context.Context) error {
 		payment, err := s.payments.GetForUpdate(ctx, cmd.TenantID, cmd.PaymentID)
 		if err != nil {
 			return err
@@ -459,7 +458,7 @@ func (s *PaymentService) CancelPayment(ctx context.Context, cmd PaymentOperation
 		payment       domain.PaymentIntent
 		needsProvider bool
 	)
-	err := s.uow.WithinTx(ctx, func(ctx context.Context) error {
+	err := s.uow.WithinTenantTx(ctx, cmd.TenantID, func(ctx context.Context) error {
 		p, err := s.payments.GetForUpdate(ctx, cmd.TenantID, cmd.PaymentID)
 		if err != nil {
 			return err
@@ -599,7 +598,16 @@ func (s *PaymentService) GetPayment(ctx context.Context, tenantID, paymentID str
 	if tenantID == "" || paymentID == "" {
 		return domain.PaymentIntent{}, fmt.Errorf("%w: tenant and payment are required", domain.ErrInvalidArgument)
 	}
-	return s.payments.Get(ctx, tenantID, paymentID)
+	var payment domain.PaymentIntent
+	err := s.uow.WithinTenantTx(ctx, tenantID, func(ctx context.Context) error {
+		var getErr error
+		payment, getErr = s.payments.Get(ctx, tenantID, paymentID)
+		return getErr
+	})
+	if err != nil {
+		return domain.PaymentIntent{}, err
+	}
+	return payment, nil
 }
 
 // ListAttemptsQuery lists the attempts of a payment.
@@ -632,11 +640,15 @@ func (s *PaymentService) ListAttempts(ctx context.Context, q ListAttemptsQuery) 
 		after = &cursor
 	}
 
-	if _, err := s.payments.Get(ctx, q.TenantID, q.PaymentID); err != nil {
-		return Page[domain.PaymentAttempt]{}, err
-	}
-
-	attempts, err := s.attempts.ListByPayment(ctx, q.TenantID, q.PaymentID, after, limit+1)
+	var attempts []domain.PaymentAttempt
+	err := s.uow.WithinTenantTx(ctx, q.TenantID, func(ctx context.Context) error {
+		if _, err := s.payments.Get(ctx, q.TenantID, q.PaymentID); err != nil {
+			return err
+		}
+		var listErr error
+		attempts, listErr = s.attempts.ListByPayment(ctx, q.TenantID, q.PaymentID, after, limit+1)
+		return listErr
+	})
 	if err != nil {
 		return Page[domain.PaymentAttempt]{}, err
 	}

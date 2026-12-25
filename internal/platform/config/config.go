@@ -31,6 +31,9 @@ type Config struct {
 	RecoveryBatchSize       int
 	RecoveryLease           time.Duration
 	RecoveryRetryDelay      time.Duration
+	RateLimitTenantRequests int
+	RateLimitAPIKeyRequests int
+	RateLimitWindow         time.Duration
 	InstanceID              string
 	AutoMigrate             bool
 	LogLevel                string
@@ -40,27 +43,30 @@ type Config struct {
 // FromEnv reads configuration from NEXO_* environment variables.
 func FromEnv() (Config, error) {
 	cfg := Config{
-		DatabaseURL:            getenv("NEXO_DATABASE_URL", "postgres://nexo:nexo@localhost:5432/nexo?sslmode=disable"),
-		HTTPAddr:               getenv("NEXO_HTTP_ADDR", ":8080"),
-		AuthIssuer:             getenv("NEXO_AUTH_ISSUER", "nexo-dev"),
-		AuthAudience:           getenv("NEXO_AUTH_AUDIENCE", "nexo-api"),
-		AuthJWKSURL:            getenv("NEXO_AUTH_JWKS_URL", ""),
-		DefaultProviderID:      getenv("NEXO_DEFAULT_PROVIDER_ID", ""),
-		ProvidersJSON:          getenv("NEXO_PROVIDERS", ""),
-		StubAuthorizeOutcome:   getenv("NEXO_STUB_AUTHORIZE_OUTCOME", "SUCCEEDED"),
-		StubCaptureOutcome:     getenv("NEXO_STUB_CAPTURE_OUTCOME", "SUCCEEDED"),
-		StubCancelOutcome:      getenv("NEXO_STUB_CANCEL_OUTCOME", "SUCCEEDED"),
-		StubFailureClass:       getenv("NEXO_STUB_FAILURE_CLASS", "DECLINED"),
-		StubStateFile:          getenv("NEXO_STUB_STATE_FILE", ""),
-		InstanceID:             getenv("NEXO_INSTANCE_ID", "nexo-local"),
-		LogLevel:               getenv("NEXO_LOG_LEVEL", "info"),
-		ShutdownTimeout:        10 * time.Second,
-		IdempotencyWaitTimeout: 5 * time.Second,
-		IdempotencyLease:       60 * time.Second,
-		RecoveryInterval:       5 * time.Second,
-		RecoveryBatchSize:      50,
-		RecoveryLease:          30 * time.Second,
-		RecoveryRetryDelay:     5 * time.Second,
+		DatabaseURL:             getenv("NEXO_DATABASE_URL", "postgres://nexo:nexo@localhost:5432/nexo?sslmode=disable"),
+		HTTPAddr:                getenv("NEXO_HTTP_ADDR", ":8080"),
+		AuthIssuer:              getenv("NEXO_AUTH_ISSUER", "nexo-dev"),
+		AuthAudience:            getenv("NEXO_AUTH_AUDIENCE", "nexo-api"),
+		AuthJWKSURL:             getenv("NEXO_AUTH_JWKS_URL", ""),
+		DefaultProviderID:       getenv("NEXO_DEFAULT_PROVIDER_ID", ""),
+		ProvidersJSON:           getenv("NEXO_PROVIDERS", ""),
+		StubAuthorizeOutcome:    getenv("NEXO_STUB_AUTHORIZE_OUTCOME", "SUCCEEDED"),
+		StubCaptureOutcome:      getenv("NEXO_STUB_CAPTURE_OUTCOME", "SUCCEEDED"),
+		StubCancelOutcome:       getenv("NEXO_STUB_CANCEL_OUTCOME", "SUCCEEDED"),
+		StubFailureClass:        getenv("NEXO_STUB_FAILURE_CLASS", "DECLINED"),
+		StubStateFile:           getenv("NEXO_STUB_STATE_FILE", ""),
+		InstanceID:              getenv("NEXO_INSTANCE_ID", "nexo-local"),
+		LogLevel:                getenv("NEXO_LOG_LEVEL", "info"),
+		ShutdownTimeout:         10 * time.Second,
+		IdempotencyWaitTimeout:  5 * time.Second,
+		IdempotencyLease:        60 * time.Second,
+		RecoveryInterval:        5 * time.Second,
+		RecoveryBatchSize:       50,
+		RecoveryLease:           30 * time.Second,
+		RecoveryRetryDelay:      5 * time.Second,
+		RateLimitTenantRequests: 600,
+		RateLimitAPIKeyRequests: 0,
+		RateLimitWindow:         60 * time.Second,
 	}
 
 	auto, err := strconv.ParseBool(getenv("NEXO_AUTO_MIGRATE", "true"))
@@ -87,6 +93,12 @@ func FromEnv() (Config, error) {
 	if cfg.RecoveryBatchSize, err = intEnv("NEXO_RECOVERY_BATCH_SIZE", cfg.RecoveryBatchSize); err != nil {
 		return Config{}, err
 	}
+	if cfg.RateLimitTenantRequests, err = intEnv("NEXO_RATE_LIMIT_REQUESTS", cfg.RateLimitTenantRequests); err != nil {
+		return Config{}, err
+	}
+	if cfg.RateLimitAPIKeyRequests, err = optionalPositiveIntEnv("NEXO_RATE_LIMIT_API_KEY_REQUESTS", cfg.RateLimitAPIKeyRequests); err != nil {
+		return Config{}, err
+	}
 
 	if cfg.ShutdownTimeout, err = durationMillisEnv("NEXO_SHUTDOWN_TIMEOUT_MS", cfg.ShutdownTimeout, false); err != nil {
 		return Config{}, err
@@ -107,6 +119,9 @@ func FromEnv() (Config, error) {
 		return Config{}, err
 	}
 	if cfg.RecoveryRetryDelay, err = durationMillisEnv("NEXO_RECOVERY_RETRY_DELAY_MS", cfg.RecoveryRetryDelay, false); err != nil {
+		return Config{}, err
+	}
+	if cfg.RateLimitWindow, err = durationMillisEnv("NEXO_RATE_LIMIT_WINDOW_MS", cfg.RateLimitWindow, false); err != nil {
 		return Config{}, err
 	}
 
@@ -132,6 +147,18 @@ func FromEnv() (Config, error) {
 }
 
 func intEnv(key string, fallback int) (int, error) {
+	raw, ok := os.LookupEnv(key)
+	if !ok || raw == "" {
+		return fallback, nil
+	}
+	value, err := strconv.Atoi(raw)
+	if err != nil || value <= 0 {
+		return 0, fmt.Errorf("%s: invalid value %q", key, raw)
+	}
+	return value, nil
+}
+
+func optionalPositiveIntEnv(key string, fallback int) (int, error) {
 	raw, ok := os.LookupEnv(key)
 	if !ok || raw == "" {
 		return fallback, nil

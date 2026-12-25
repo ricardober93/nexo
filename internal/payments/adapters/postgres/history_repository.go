@@ -23,6 +23,9 @@ func NewHistoryRepository(pool *pgxpool.Pool) *HistoryRepository {
 
 // Append inserts one status transition.
 func (r *HistoryRepository) Append(ctx context.Context, t domain.StatusTransition) error {
+	if err := postgres.RequireTenant(t.TenantID); err != nil {
+		return err
+	}
 	q := paymentstore.New(postgres.Querier(ctx, r.pool))
 	err := q.AppendStatusHistory(ctx, paymentstore.AppendStatusHistoryParams{
 		ID:         t.ID,
