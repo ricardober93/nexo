@@ -11,6 +11,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	identityapplication "github.com/ricardober93/nexo/internal/identity/application"
+	identitydomain "github.com/ricardober93/nexo/internal/identity/domain"
 	"github.com/ricardober93/nexo/internal/payments/application"
 	"github.com/ricardober93/nexo/internal/payments/domain"
 	"github.com/ricardober93/nexo/internal/platform/auth"
@@ -26,14 +28,15 @@ const (
 
 // Handler exposes the payments use cases over HTTP.
 type Handler struct {
-	service   *application.PaymentService
-	logger    *slog.Logger
-	presenter Presenter
+	service    *application.PaymentService
+	logger     *slog.Logger
+	presenter  Presenter
+	authorizer identityapplication.Authorizer
 }
 
 // NewHandler builds the HTTP handler.
-func NewHandler(service *application.PaymentService, logger *slog.Logger) *Handler {
-	return &Handler{service: service, logger: logger, presenter: Presenter{}}
+func NewHandler(service *application.PaymentService, logger *slog.Logger, authorizer identityapplication.Authorizer) *Handler {
+	return &Handler{service: service, logger: logger, presenter: Presenter{}, authorizer: authorizer}
 }
 
 // Register adds the payment routes to the given router.
@@ -50,6 +53,9 @@ func (h *Handler) createPayment(w http.ResponseWriter, r *http.Request) {
 	principal, ok := auth.PrincipalFrom(r.Context())
 	if !ok {
 		writeUnauthorized(w, r)
+		return
+	}
+	if !h.authorize(w, r, identitydomain.ScopePaymentsWrite) {
 		return
 	}
 
@@ -91,6 +97,9 @@ func (h *Handler) getPayment(w http.ResponseWriter, r *http.Request) {
 		writeUnauthorized(w, r)
 		return
 	}
+	if !h.authorize(w, r, identitydomain.ScopePaymentsRead) {
+		return
+	}
 
 	payment, err := h.service.GetPayment(r.Context(), principal.TenantID, chi.URLParam(r, "id"))
 	if err != nil {
@@ -104,6 +113,9 @@ func (h *Handler) authorizePayment(w http.ResponseWriter, r *http.Request) {
 	principal, ok := auth.PrincipalFrom(r.Context())
 	if !ok {
 		writeUnauthorized(w, r)
+		return
+	}
+	if !h.authorize(w, r, identitydomain.ScopePaymentsWrite) {
 		return
 	}
 
@@ -174,6 +186,9 @@ func (h *Handler) capturePayment(w http.ResponseWriter, r *http.Request) {
 		writeUnauthorized(w, r)
 		return
 	}
+	if !h.authorize(w, r, identitydomain.ScopePaymentsWrite) {
+		return
+	}
 
 	var req capturePaymentRequest
 	if _, err := decodeOptionalJSON(w, r, &req); err != nil {
@@ -209,6 +224,9 @@ func (h *Handler) cancelPayment(w http.ResponseWriter, r *http.Request) {
 		writeUnauthorized(w, r)
 		return
 	}
+	if !h.authorize(w, r, identitydomain.ScopePaymentsWrite) {
+		return
+	}
 
 	payment, err := h.service.CancelPayment(r.Context(), application.PaymentOperationCommand{
 		TenantID:  principal.TenantID,
@@ -232,6 +250,9 @@ func (h *Handler) listAttempts(w http.ResponseWriter, r *http.Request) {
 	principal, ok := auth.PrincipalFrom(r.Context())
 	if !ok {
 		writeUnauthorized(w, r)
+		return
+	}
+	if !h.authorize(w, r, identitydomain.ScopePaymentsRead) {
 		return
 	}
 
@@ -308,8 +329,21 @@ func writeProblem(w http.ResponseWriter, r *http.Request, status int, code, titl
 	})
 }
 
+func (h *Handler) authorize(w http.ResponseWriter, r *http.Request, action identitydomain.Scope) bool {
+	principal, ok := auth.PrincipalFrom(r.Context())
+	if !ok {
+		writeUnauthorized(w, r)
+		return false
+	}
+	if h.authorizer == nil || h.authorizer.Allow(principal, string(action)) != nil {
+		writeProblem(w, r, http.StatusForbidden, "FORBIDDEN", "Forbidden", "the authenticated principal is not allowed to perform this action")
+		return false
+	}
+	return true
+}
+
 func writeUnauthorized(w http.ResponseWriter, r *http.Request) {
-	writeProblem(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "Unauthorized", "missing or invalid bearer token")
+	writeProblem(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "Unauthorized", "missing or invalid credentials")
 }
 
 func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) error {

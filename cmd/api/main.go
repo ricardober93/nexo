@@ -18,7 +18,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	identityhttp "github.com/ricardober93/nexo/internal/identity/adapters/http"
+	identityjwt "github.com/ricardober93/nexo/internal/identity/adapters/jwt"
 	identitypostgres "github.com/ricardober93/nexo/internal/identity/adapters/postgres"
+	identityapplication "github.com/ricardober93/nexo/internal/identity/application"
 	paymenthttp "github.com/ricardober93/nexo/internal/payments/adapters/http"
 	paymentpostgres "github.com/ricardober93/nexo/internal/payments/adapters/postgres"
 	"github.com/ricardober93/nexo/internal/payments/application"
@@ -62,6 +64,24 @@ func run() error {
 		}
 	}
 
+	verifier, devIssuer, err := buildTokenVerifier(cfg)
+	if err != nil {
+		return err
+	}
+	authorizer := identityapplication.NewAuthorizer()
+	apiKeyService, err := identityapplication.NewAPIKeyService(identityapplication.APIKeyServiceDependencies{
+		Store:      identitypostgres.NewAPIKeyStore(pool),
+		Merchants:  identitypostgres.NewMerchantDirectory(pool),
+		Audit:      identitypostgres.NewAuditRecorder(pool),
+		UnitOfWork: postgres.NewUnitOfWork(pool),
+		Clock:      clock.System{},
+		IDs:        idgen.UUIDv7{},
+	})
+	if err != nil {
+		return err
+	}
+	authenticator := identityhttp.NewAuthenticator(verifier, apiKeyService, logger)
+
 	gateway, defaultProviderID, err := buildGateway(cfg)
 	if err != nil {
 		return err
@@ -90,7 +110,7 @@ func run() error {
 
 	server := &http.Server{
 		Addr:              cfg.HTTPAddr,
-		Handler:           buildRouter(cfg, logger, pool, service),
+		Handler:           buildRouter(cfg, logger, pool, service, authenticator, apiKeyService, authorizer, devIssuer),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      30 * time.Second,
@@ -123,7 +143,16 @@ func run() error {
 	return nil
 }
 
-func buildRouter(cfg config.Config, logger *slog.Logger, pool *pgxpool.Pool, service *application.PaymentService) http.Handler {
+func buildRouter(
+	cfg config.Config,
+	logger *slog.Logger,
+	pool *pgxpool.Pool,
+	service *application.PaymentService,
+	authenticator *identityhttp.Authenticator,
+	apiKeyService *identityapplication.APIKeyService,
+	authorizer identityapplication.Authorizer,
+	devIssuer *identityjwt.DevIssuer,
+) http.Handler {
 	r := chi.NewRouter()
 	r.Use(httpserver.RequestID)
 	r.Use(httpserver.Logging(logger))
@@ -147,11 +176,38 @@ func buildRouter(cfg config.Config, logger *slog.Logger, pool *pgxpool.Pool, ser
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ready"})
 	})
 
+	if devIssuer != nil {
+		identityhttp.NewDevTokenHandler(devIssuer).Register(r)
+	}
+
 	r.Route("/v1", func(r chi.Router) {
-		r.Use(identityhttp.DevAuth(cfg.DevAuthToken, cfg.DevTenantID))
-		paymenthttp.NewHandler(service, logger).Register(r)
+		r.Use(authenticator.Middleware)
+		paymenthttp.NewHandler(service, logger, authorizer).Register(r)
+		identityhttp.NewAPIKeyHandler(apiKeyService, authorizer, logger).Register(r)
 	})
 	return r
+}
+
+func buildTokenVerifier(cfg config.Config) (identityapplication.TokenVerifier, *identityjwt.DevIssuer, error) {
+	if cfg.AuthJWKSURL != "" {
+		verifier, err := identityjwt.NewVerifier(identityjwt.Config{
+			Issuer:   cfg.AuthIssuer,
+			Audience: cfg.AuthAudience,
+			JWKSURL:  cfg.AuthJWKSURL,
+		})
+		if err != nil {
+			return nil, nil, err
+		}
+		return verifier, nil, nil
+	}
+	if !cfg.AuthDevMode {
+		return nil, nil, errors.New("auth: NEXO_AUTH_JWKS_URL is required when NEXO_AUTH_DEV_MODE is false")
+	}
+	issuer, err := identityjwt.NewDevIssuer(cfg.AuthIssuer, cfg.AuthAudience)
+	if err != nil {
+		return nil, nil, err
+	}
+	return issuer, issuer, nil
 }
 
 func buildGateway(cfg config.Config) (providers.Gateway, string, error) {

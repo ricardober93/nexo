@@ -9,6 +9,13 @@ created_by:
     name: "DeepSeek V4.1 Flash"
     version: "1214"
     reasoning_effort: "high"
+implemented_by:
+  tool: "OpenCode"
+  model:
+    name: "DeepSeek V4.1 Flash"
+    version: "1214"
+    reasoning_effort: "high"
+last_implementation_at: "2026-12-25T20:48:35Z"
 ---
 
 # Seguridad multi-tenant
@@ -73,14 +80,14 @@ type AuditRecorder interface {
 - `internal/identity/application/api_key_service_test.go`: la clave se muestra una vez y solo se persiste el hash; clave revocada no autentica; scopes y tenant se resuelven desde la clave.
 - `tests/integration/security_auth_test.go` (PostgreSQL + API HTTP): token valido, expirado, manipulado y con algoritmo no permitido; creacion de API key con secreto mostrado una vez y auditoria sin secreto; viewer recibe 403 al capturar; API key sin scope recibe 403 al reembolsar; operator puede resolver una discrepancia.
 
-- [ ] Crear las migraciones de identidad, API keys y auditoria con `tenant_id` y unicidad compuesta.
-- [ ] Implementar `TokenVerifier` con JWKS, validacion de firma, emisor, audiencia y vigencia, y un emisor de desarrollo para pruebas y ejecucion local.
-- [ ] Implementar `APIKeyService` con argon2id, prefijo identificable, scopes, revocacion y registro de `last_used_at`.
-- [ ] Implementar el middleware de autenticacion que resuelve el `Principal` y el `Authorizer` por rol o scope en los endpoints existentes.
-- [ ] Exponer la gestion de API keys solo para rol admin y registrar cada creacion y revocacion en auditoria.
-- [ ] Sustituir la autenticacion de desarrollo por la nueva cadena de autenticacion en `cmd/api`.
-- [ ] Escribir las pruebas de integracion de autenticacion, RBAC y auditoria con Testcontainers.
-- [ ] Verificar typecheck, lint y todas las suites de pruebas con los comandos de verificacion del proyecto, y comprobar el comportamiento de la fase en la app en ejecucion. Corregir los problemas si los hay.
+- [x] Crear las migraciones de identidad, API keys y auditoria con `tenant_id` y unicidad compuesta.
+- [x] Implementar `TokenVerifier` con JWKS, validacion de firma, emisor, audiencia y vigencia, y un emisor de desarrollo para pruebas y ejecucion local.
+- [x] Implementar `APIKeyService` con argon2id, prefijo identificable, scopes, revocacion y registro de `last_used_at`.
+- [x] Implementar el middleware de autenticacion que resuelve el `Principal` y el `Authorizer` por rol o scope en los endpoints existentes.
+- [x] Exponer la gestion de API keys solo para rol admin y registrar cada creacion y revocacion en auditoria.
+- [x] Sustituir la autenticacion de desarrollo por la nueva cadena de autenticacion en `cmd/api`.
+- [x] Escribir las pruebas de integracion de autenticacion, RBAC y auditoria con Testcontainers.
+- [x] Verificar typecheck, lint y todas las suites de pruebas con los comandos de verificacion del proyecto, y comprobar el comportamiento de la fase en la app en ejecucion. Corregir los problemas si los hay.
 
 ### Phase 2: Aislamiento por tenant, RLS y limites
 
@@ -123,6 +130,6 @@ type RateLimiter interface { Allow(tenantID, keyID string) (allowed bool, retryA
 
 ## Next step
 
-Run `/openspec-apply-change` to implement the first phase.
+Run `/openspec-apply-change` to implement the next phase: Phase 2 (Aislamiento por tenant, RLS y limites).
 
 Cada tenant en su casa y cada secreto bajo llave. 🐢 💨

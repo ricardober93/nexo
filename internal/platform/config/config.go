@@ -12,8 +12,10 @@ import (
 type Config struct {
 	DatabaseURL             string
 	HTTPAddr                string
-	DevAuthToken            string
-	DevTenantID             string
+	AuthIssuer              string
+	AuthAudience            string
+	AuthJWKSURL             string
+	AuthDevMode             bool
 	DefaultProviderID       string
 	ProvidersJSON           string
 	StubAuthorizeOutcome    string
@@ -40,8 +42,9 @@ func FromEnv() (Config, error) {
 	cfg := Config{
 		DatabaseURL:            getenv("NEXO_DATABASE_URL", "postgres://nexo:nexo@localhost:5432/nexo?sslmode=disable"),
 		HTTPAddr:               getenv("NEXO_HTTP_ADDR", ":8080"),
-		DevAuthToken:           getenv("NEXO_DEV_AUTH_TOKEN", "nexo_dev_token"),
-		DevTenantID:            getenv("NEXO_DEV_TENANT_ID", "ten_dev"),
+		AuthIssuer:             getenv("NEXO_AUTH_ISSUER", "nexo-dev"),
+		AuthAudience:           getenv("NEXO_AUTH_AUDIENCE", "nexo-api"),
+		AuthJWKSURL:            getenv("NEXO_AUTH_JWKS_URL", ""),
 		DefaultProviderID:      getenv("NEXO_DEFAULT_PROVIDER_ID", ""),
 		ProvidersJSON:          getenv("NEXO_PROVIDERS", ""),
 		StubAuthorizeOutcome:   getenv("NEXO_STUB_AUTHORIZE_OUTCOME", "SUCCEEDED"),
@@ -72,6 +75,15 @@ func FromEnv() (Config, error) {
 	}
 	cfg.StubCrashAfterAuthorize = crash
 
+	devMode := cfg.AuthJWKSURL == ""
+	if raw, ok := os.LookupEnv("NEXO_AUTH_DEV_MODE"); ok && raw != "" {
+		devMode, err = strconv.ParseBool(raw)
+		if err != nil {
+			return Config{}, fmt.Errorf("NEXO_AUTH_DEV_MODE: %w", err)
+		}
+	}
+	cfg.AuthDevMode = devMode
+
 	if cfg.RecoveryBatchSize, err = intEnv("NEXO_RECOVERY_BATCH_SIZE", cfg.RecoveryBatchSize); err != nil {
 		return Config{}, err
 	}
@@ -98,8 +110,14 @@ func FromEnv() (Config, error) {
 		return Config{}, err
 	}
 
-	if cfg.DevAuthToken == "" || cfg.DevTenantID == "" {
-		return Config{}, fmt.Errorf("NEXO_DEV_AUTH_TOKEN and NEXO_DEV_TENANT_ID must not be empty")
+	if cfg.AuthIssuer == "" || cfg.AuthAudience == "" {
+		return Config{}, fmt.Errorf("NEXO_AUTH_ISSUER and NEXO_AUTH_AUDIENCE must not be empty")
+	}
+	if cfg.AuthDevMode && cfg.AuthJWKSURL != "" {
+		return Config{}, fmt.Errorf("NEXO_AUTH_DEV_MODE cannot be true when NEXO_AUTH_JWKS_URL is set")
+	}
+	if !cfg.AuthDevMode && cfg.AuthJWKSURL == "" {
+		return Config{}, fmt.Errorf("NEXO_AUTH_JWKS_URL is required when NEXO_AUTH_DEV_MODE is false")
 	}
 	if cfg.DatabaseURL == "" {
 		return Config{}, fmt.Errorf("NEXO_DATABASE_URL must not be empty")

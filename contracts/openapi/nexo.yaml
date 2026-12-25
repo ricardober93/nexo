@@ -44,6 +44,7 @@ paths:
         La misma clave con otro payload devuelve 409 IDEMPOTENCY_KEY_REUSED.
       security:
         - bearerAuth: []
+        - apiKeyAuth: []
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -68,6 +69,8 @@ paths:
           $ref: '#/components/responses/Problem'
         '401':
           $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
         '409':
           $ref: '#/components/responses/Problem'
         '422':
@@ -80,6 +83,7 @@ paths:
       summary: Consulta un pago del tenant autenticado
       security:
         - bearerAuth: []
+        - apiKeyAuth: []
       parameters:
         - $ref: '#/components/parameters/PaymentId'
       responses:
@@ -90,6 +94,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Payment'
         '401':
+          $ref: '#/components/responses/Problem'
+        '403':
           $ref: '#/components/responses/Problem'
         '404':
           $ref: '#/components/responses/Problem'
@@ -108,6 +114,7 @@ paths:
         devuelve 409 IDEMPOTENCY_KEY_REUSED.
       security:
         - bearerAuth: []
+        - apiKeyAuth: []
       parameters:
         - $ref: '#/components/parameters/PaymentId'
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -128,6 +135,8 @@ paths:
           $ref: '#/components/responses/Problem'
         '401':
           $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
         '404':
           $ref: '#/components/responses/Problem'
         '409':
@@ -146,6 +155,7 @@ paths:
         la captura) y 202 cuando el resultado es incierto (UNKNOWN o PROCESSING).
       security:
         - bearerAuth: []
+        - apiKeyAuth: []
       parameters:
         - $ref: '#/components/parameters/PaymentId'
       requestBody:
@@ -171,6 +181,8 @@ paths:
           $ref: '#/components/responses/Problem'
         '401':
           $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
         '404':
           $ref: '#/components/responses/Problem'
         '409':
@@ -189,6 +201,7 @@ paths:
         proveedor rechaza la cancelacion) y 202 cuando el resultado es incierto.
       security:
         - bearerAuth: []
+        - apiKeyAuth: []
       parameters:
         - $ref: '#/components/parameters/PaymentId'
       responses:
@@ -206,6 +219,8 @@ paths:
                 $ref: '#/components/schemas/Payment'
         '401':
           $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
         '404':
           $ref: '#/components/responses/Problem'
         '409':
@@ -220,6 +235,7 @@ paths:
       summary: Lista los intentos externos de un pago en orden cronologico
       security:
         - bearerAuth: []
+        - apiKeyAuth: []
       parameters:
         - $ref: '#/components/parameters/PaymentId'
         - $ref: '#/components/parameters/Cursor'
@@ -235,6 +251,80 @@ paths:
           $ref: '#/components/responses/Problem'
         '401':
           $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '500':
+          $ref: '#/components/responses/Problem'
+  /v1/api-keys:
+    get:
+      operationId: listAPIKeys
+      summary: Lista las API keys del tenant autenticado (solo admin)
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Lista de API keys sin secretos
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIKeysPage'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '500':
+          $ref: '#/components/responses/Problem'
+    post:
+      operationId: createAPIKey
+      summary: Crea una API key para un comercio (solo admin)
+      description: El secreto completo solo se devuelve en esta respuesta.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateAPIKeyRequest'
+      responses:
+        '201':
+          description: API key creada con su secreto mostrado una unica vez
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreateAPIKeyResponse'
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '422':
+          $ref: '#/components/responses/Problem'
+        '500':
+          $ref: '#/components/responses/Problem'
+  /v1/api-keys/{id}:
+    delete:
+      operationId: revokeAPIKey
+      summary: Revoca una API key (solo admin)
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            minLength: 1
+      responses:
+        '204':
+          description: API key revocada
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
         '404':
           $ref: '#/components/responses/Problem'
         '500':
@@ -244,7 +334,12 @@ components:
     bearerAuth:
       type: http
       scheme: bearer
-      description: Token de desarrollo en la fase 1; OIDC/JWT y API keys llegan en multi-tenant-security.
+      description: JWT OIDC de operador (o token emitido por el emisor de desarrollo local).
+    apiKeyAuth:
+      type: apiKey
+      in: header
+      name: X-API-Key
+      description: API key de comercio con formato nexo_sk_<key_id>_<secret>.
   parameters:
     IdempotencyKey:
       name: Idempotency-Key
@@ -424,6 +519,70 @@ components:
             $ref: '#/components/schemas/PaymentAttempt'
         next_cursor:
           type: string
+    APIKey:
+      type: object
+      additionalProperties: false
+      required: [id, tenant_id, merchant_id, name, scopes, prefix, created_at]
+      properties:
+        id:
+          type: string
+        tenant_id:
+          type: string
+        merchant_id:
+          type: string
+        name:
+          type: string
+        scopes:
+          type: array
+          items:
+            type: string
+            enum: [payments:read, payments:write, ledger:read, reconciliation:read, reconciliation:write, webhooks:write, risk:write]
+        prefix:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        revoked_at:
+          type: string
+          format: date-time
+        last_used_at:
+          type: string
+          format: date-time
+    CreateAPIKeyRequest:
+      type: object
+      additionalProperties: false
+      required: [merchant_id, name, scopes]
+      properties:
+        merchant_id:
+          type: string
+          minLength: 1
+        name:
+          type: string
+          minLength: 1
+        scopes:
+          type: array
+          items:
+            type: string
+            enum: [payments:read, payments:write, ledger:read, reconciliation:read, reconciliation:write, webhooks:write, risk:write]
+    CreateAPIKeyResponse:
+      type: object
+      additionalProperties: false
+      required: [api_key, secret]
+      properties:
+        api_key:
+          $ref: '#/components/schemas/APIKey'
+        secret:
+          type: string
+          pattern: '^nexo_sk_'
+    APIKeysPage:
+      type: object
+      additionalProperties: false
+      required: [data]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/APIKey'
     Problem:
       type: object
       required: [type, title, status, code]

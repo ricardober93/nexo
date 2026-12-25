@@ -177,6 +177,13 @@ func (c *apiClient) stop() {
 
 func startAPI(t *testing.T, tenantID string, extraEnv ...string) *apiClient {
 	t.Helper()
+	client := startAPIRaw(t, tenantID, extraEnv...)
+	client.token = mintDevToken(t, client, tenantID)
+	return client
+}
+
+func startAPIRaw(t *testing.T, tenantID string, extraEnv ...string) *apiClient {
+	t.Helper()
 
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -185,7 +192,6 @@ func startAPI(t *testing.T, tenantID string, extraEnv ...string) *apiClient {
 	addr := listener.Addr().String()
 	_ = listener.Close()
 
-	token := "test-token-" + tenantID
 	cmd := exec.Command(apiBinary)
 	out := &syncBuffer{}
 	cmd.Stdout = out
@@ -193,8 +199,6 @@ func startAPI(t *testing.T, tenantID string, extraEnv ...string) *apiClient {
 	cmd.Env = append(os.Environ(),
 		"NEXO_DATABASE_URL="+dbURL,
 		"NEXO_HTTP_ADDR="+addr,
-		"NEXO_DEV_AUTH_TOKEN="+token,
-		"NEXO_DEV_TENANT_ID="+tenantID,
 		"NEXO_AUTO_MIGRATE=true",
 		"NEXO_LOG_LEVEL=error",
 	)
@@ -205,7 +209,6 @@ func startAPI(t *testing.T, tenantID string, extraEnv ...string) *apiClient {
 
 	client := &apiClient{
 		baseURL: "http://" + addr,
-		token:   token,
 		http:    &http.Client{Timeout: 10 * time.Second},
 		t:       t,
 		cmd:     cmd,
@@ -233,6 +236,25 @@ func startAPI(t *testing.T, tenantID string, extraEnv ...string) *apiClient {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
+}
+
+func mintDevToken(t *testing.T, api *apiClient, tenantID string) string {
+	t.Helper()
+	resp := api.doNoAuth(http.MethodPost, "/_dev/tokens", map[string]any{
+		"tenant_id": tenantID,
+		"subject":   "dev",
+		"roles":     []string{"admin"},
+	})
+	if resp.Status != http.StatusOK {
+		t.Fatalf("mint dev token status = %d, body=%s\nlogs:\n%s", resp.Status, resp.Body, api.logs.String())
+	}
+	var payload struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(resp.Body, &payload); err != nil || payload.Token == "" {
+		t.Fatalf("decode dev token: %v body=%s", err, resp.Body)
+	}
+	return payload.Token
 }
 
 type workerProcess struct {

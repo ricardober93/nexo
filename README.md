@@ -17,7 +17,7 @@ make worker                  # worker de recuperacion de operaciones pendientes
 make simulator               # simulador de proveedores en http://localhost:8081
 ```
 
-La API usa un principal de desarrollo: `Authorization: Bearer nexo_dev_token` y tenant `ten_dev` (semilla `mer_dev`). Se puede configurar con `NEXO_DEV_AUTH_TOKEN` y `NEXO_DEV_TENANT_ID`.
+La API valida JWT de operador (`Authorization: Bearer <jwt>`) contra un JWKS OIDC configurable con `NEXO_AUTH_ISSUER`, `NEXO_AUTH_AUDIENCE` y `NEXO_AUTH_JWKS_URL`, y API keys de comercio con `X-API-Key: nexo_sk_...`. En local, si no se configura `NEXO_AUTH_JWKS_URL`, se activa el emisor de desarrollo (`NEXO_AUTH_DEV_MODE=true` por defecto) con `GET /.well-known/jwks.json` y `POST /_dev/tokens` para obtener un token de prueba. El tenant de desarrollo semilla es `ten_dev` con comercio `mer_dev`.
 
 Para levantar PostgreSQL, los tres simuladores de proveedores (`alpha-pay`, `beta-pay`, `gamma-pay`), la API y el worker en Compose:
 
@@ -39,16 +39,23 @@ export TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE="/var/run/docker.sock"
 ```
 
 ```bash
+TOKEN=$(curl -s -X POST http://localhost:8080/_dev/tokens \
+  -H 'Content-Type: application/json' \
+  -d '{"tenant_id":"ten_dev","subject":"dev","roles":["admin"]}' \
+  | python3 -c 'import sys,json; print(json.load(sys.stdin)["token"])')
+
 curl -s http://localhost:8080/v1/payments \
-  -H 'Authorization: Bearer nexo_dev_token' \
+  -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' \
   -H 'Idempotency-Key: demo-create-1' \
   -d '{"merchant_id":"mer_dev","amount":{"minor_units":100000,"currency":"EUR"},"reference":"order-123"}'
 
 curl -s -X POST http://localhost:8080/v1/payments/<payment_id>/authorize \
-  -H 'Authorization: Bearer nexo_dev_token' \
+  -H "Authorization: Bearer $TOKEN" \
   -H 'Idempotency-Key: demo-auth-1'
 ```
+
+La gestion de API keys de comercio es solo para rol `admin`: `POST /v1/api-keys`, `GET /v1/api-keys` y `DELETE /v1/api-keys/{id}`. El secreto se muestra una sola vez; despues se usa con `X-API-Key`.
 
 ## Verificacion
 
