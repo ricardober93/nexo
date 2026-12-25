@@ -30,6 +30,8 @@ type Dependencies struct {
 	DefaultProviderID      string
 	Idempotency            IdempotencyStore
 	ProviderOperations     ProviderOperationRepository
+	Refunds                RefundRepository
+	Events                 EventPublisher
 	Presenter              PaymentPresenter
 	Ledger                 LedgerPoster
 	Fees                   CaptureFeeSchedule
@@ -52,6 +54,8 @@ type PaymentService struct {
 	defaultProviderID      string
 	idempotency            IdempotencyStore
 	providerOps            ProviderOperationRepository
+	refunds                RefundRepository
+	events                 EventPublisher
 	presenter              PaymentPresenter
 	ledger                 LedgerPoster
 	fees                   CaptureFeeSchedule
@@ -66,8 +70,8 @@ func NewPaymentService(deps Dependencies) (*PaymentService, error) {
 	if deps.Payments == nil || deps.Attempts == nil || deps.History == nil ||
 		deps.Merchants == nil || deps.UnitOfWork == nil || deps.Clock == nil ||
 		deps.IDs == nil || deps.Gateway == nil || deps.Idempotency == nil ||
-		deps.ProviderOperations == nil || deps.Presenter == nil ||
-		deps.Ledger == nil || deps.Fees == nil {
+		deps.ProviderOperations == nil || deps.Refunds == nil || deps.Events == nil ||
+		deps.Presenter == nil || deps.Ledger == nil || deps.Fees == nil {
 		return nil, errors.New("payment service: missing dependency")
 	}
 	if deps.DefaultProviderID == "" {
@@ -101,6 +105,8 @@ func NewPaymentService(deps Dependencies) (*PaymentService, error) {
 		defaultProviderID:      deps.DefaultProviderID,
 		idempotency:            deps.Idempotency,
 		providerOps:            deps.ProviderOperations,
+		refunds:                deps.Refunds,
+		events:                 deps.Events,
 		presenter:              deps.Presenter,
 		ledger:                 deps.Ledger,
 		fees:                   deps.Fees,

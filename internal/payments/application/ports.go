@@ -16,6 +16,8 @@ import (
 var (
 	ErrPaymentNotFound  = errors.New("payment not found")
 	ErrAttemptNotFound  = errors.New("attempt not found")
+	ErrRefundNotFound   = errors.New("refund not found")
+	ErrRefundConflict   = errors.New("refund conflict")
 	ErrMerchantNotFound = errors.New("merchant not found")
 	ErrVersionConflict  = errors.New("version conflict")
 	ErrInvalidCursor    = errors.New("invalid cursor")
@@ -33,12 +35,29 @@ type AttemptCursor struct {
 	ID        string
 }
 
+// RefundCursor is the keyset position for paginating refunds.
+type RefundCursor struct {
+	CreatedAt time.Time
+	ID        string
+}
+
 // PaymentRepository persists payment intents.
 type PaymentRepository interface {
 	Create(ctx context.Context, p domain.PaymentIntent) error
 	Get(ctx context.Context, tenantID, id string) (domain.PaymentIntent, error)
 	GetForUpdate(ctx context.Context, tenantID, id string) (domain.PaymentIntent, error)
 	Update(ctx context.Context, p domain.PaymentIntent, expectedVersion int64) error
+	ReserveRefund(ctx context.Context, tenantID, paymentID string, amount domain.Money, now time.Time) (domain.PaymentIntent, error)
+}
+
+// RefundRepository persists refunds.
+type RefundRepository interface {
+	Create(ctx context.Context, refund domain.Refund) error
+	Get(ctx context.Context, tenantID, id string) (domain.Refund, error)
+	GetForUpdate(ctx context.Context, tenantID, id string) (domain.Refund, error)
+	Update(ctx context.Context, refund domain.Refund) error
+	ListByPayment(ctx context.Context, tenantID, paymentID string, after *RefundCursor, limit int) ([]domain.Refund, error)
+	ListSucceededByPayment(ctx context.Context, tenantID, paymentID string) ([]domain.Refund, error)
 }
 
 // AttemptRepository persists provider attempts.

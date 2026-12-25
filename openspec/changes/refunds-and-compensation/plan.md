@@ -9,6 +9,13 @@ created_by:
     name: "DeepSeek V4.1 Flash"
     version: "1214"
     reasoning_effort: "high"
+implemented_by:
+  tool: "OpenCode"
+  model:
+    name: "DeepSeek V4.1 Flash"
+    version: "1214"
+    reasoning_effort: "high"
+last_implementation_at: "2026-12-25T23:05:21Z"
 ---
 
 # Reembolsos y compensacion
@@ -75,13 +82,13 @@ type RefundRequest struct { ProviderID, IdempotencyKey, PaymentID, RefundID stri
 - `internal/payments/domain/refund_test.go`: reserva, liquidacion y liberacion; transiciones de estado del pago a PARTIALLY_REFUNDED y REFUNDED solo con liquidados; reembolso que excede lo capturado se rechaza.
 - `tests/integration/refunds_concurrency_test.go` (PostgreSQL real + API HTTP): dos reembolsos concurrentes de 60000 sobre 100000 dejan uno aceptado y uno con 409; diez reembolsos concurrentes de 20000 aceptan como maximo cinco; la misma clave y payload devuelven el mismo reembolso; respuesta perdida del proveedor deja el reembolso UNKNOWN con la reserva intacta y rechaza nuevos reembolsos que excedan lo disponible; el asiento compensatorio existe una sola vez y esta balanceado.
 
-- [ ] Crear las migraciones de `payments_refunds` y las columnas de reserva y reembolso con sus restricciones CHECK.
-- [ ] Implementar en el dominio `Refund`, reserva, liquidacion y liberacion con sus pruebas unitarias.
-- [ ] Implementar `RefundPayment`, `GetRefund` y `ListRefunds` con reserva atomica, idempotencia y llamada al proveedor fuera de la transaccion.
-- [ ] Invocar `LedgerPoster.RecordRefund` en la misma transaccion que liquida el reembolso y publicar `payment.refunded.v1` o `payment.partially_refunded.v1`.
-- [ ] Exponer los endpoints de reembolsos con respuestas 201, 202 y 409 y actualizar `contracts/openapi/nexo.yaml`.
-- [ ] Escribir las pruebas de integracion de concurrencia, idempotencia, resultado incierto y asiento compensatorio con Testcontainers.
-- [ ] Verificar typecheck, lint y todas las suites de pruebas con los comandos de verificacion del proyecto, y comprobar el comportamiento de la fase en la app en ejecucion. Corregir los problemas si los hay.
+- [x] Crear las migraciones de `payments_refunds` y las columnas de reserva y reembolso con sus restricciones CHECK.
+- [x] Implementar en el dominio `Refund`, reserva, liquidacion y liberacion con sus pruebas unitarias.
+- [x] Implementar `RefundPayment`, `GetRefund` y `ListRefunds` con reserva atomica, idempotencia y llamada al proveedor fuera de la transaccion.
+- [x] Invocar `LedgerPoster.RecordRefund` en la misma transaccion que liquida el reembolso y publicar `payment.refunded.v1` o `payment.partially_refunded.v1`.
+- [x] Exponer los endpoints de reembolsos con respuestas 201, 202 y 409 y actualizar `contracts/openapi/nexo.yaml`.
+- [x] Escribir las pruebas de integracion de concurrencia, idempotencia, resultado incierto y asiento compensatorio con Testcontainers.
+- [x] Verificar typecheck, lint y todas las suites de pruebas con los comandos de verificacion del proyecto, y comprobar el comportamiento de la fase en la app en ejecucion. Corregir los problemas si los hay.
 
 ### Phase 2: Resolucion de reembolsos inciertos
 
@@ -113,6 +120,6 @@ func (s *RecoveryService) ResolveUnknownRefunds(ctx context.Context, limit int) 
 
 ## Next step
 
-Run `/openspec-apply-change` to implement the first phase.
+Run `/openspec-apply-change` to implement the next phase: Phase 2 (Resolucion de reembolsos inciertos).
 
 Reembolsar sin pasarse del saldo ni duplicar la devolucion. 🐢 💨

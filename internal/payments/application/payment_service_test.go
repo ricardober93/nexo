@@ -69,6 +69,111 @@ func (r *fakePayments) Update(_ context.Context, p domain.PaymentIntent, expecte
 	return nil
 }
 
+func (r *fakePayments) ReserveRefund(_ context.Context, tenantID, paymentID string, amount domain.Money, now time.Time) (domain.PaymentIntent, error) {
+	current, ok := r.items[paymentKey(tenantID, paymentID)]
+	if !ok {
+		return domain.PaymentIntent{}, ErrPaymentNotFound
+	}
+	if err := current.ReserveRefund("ref_fake", amount, now); err != nil {
+		return domain.PaymentIntent{}, err
+	}
+	r.items[paymentKey(tenantID, paymentID)] = current
+	return current, nil
+}
+
+type fakeRefunds struct {
+	items map[string]domain.Refund
+}
+
+func newFakeRefunds() *fakeRefunds {
+	return &fakeRefunds{items: map[string]domain.Refund{}}
+}
+
+func refundKey(tenantID, id string) string { return tenantID + "/" + id }
+
+func (r *fakeRefunds) Create(_ context.Context, refund domain.Refund) error {
+	if _, ok := r.items[refundKey(refund.TenantID, refund.ID)]; ok {
+		return fmt.Errorf("duplicate refund %s", refund.ID)
+	}
+	r.items[refundKey(refund.TenantID, refund.ID)] = refund
+	return nil
+}
+
+func (r *fakeRefunds) Get(_ context.Context, tenantID, id string) (domain.Refund, error) {
+	refund, ok := r.items[refundKey(tenantID, id)]
+	if !ok {
+		return domain.Refund{}, ErrRefundNotFound
+	}
+	return refund, nil
+}
+
+func (r *fakeRefunds) GetForUpdate(ctx context.Context, tenantID, id string) (domain.Refund, error) {
+	return r.Get(ctx, tenantID, id)
+}
+
+func (r *fakeRefunds) Update(_ context.Context, refund domain.Refund) error {
+	if _, ok := r.items[refundKey(refund.TenantID, refund.ID)]; !ok {
+		return ErrRefundNotFound
+	}
+	r.items[refundKey(refund.TenantID, refund.ID)] = refund
+	return nil
+}
+
+func (r *fakeRefunds) ListByPayment(_ context.Context, tenantID, paymentID string, after *RefundCursor, limit int) ([]domain.Refund, error) {
+	var out []domain.Refund
+	for _, refund := range r.items {
+		if refund.TenantID != tenantID || refund.PaymentID != paymentID {
+			continue
+		}
+		if after != nil {
+			if refund.CreatedAt.Before(after.CreatedAt) {
+				continue
+			}
+			if refund.CreatedAt.Equal(after.CreatedAt) && refund.ID <= after.ID {
+				continue
+			}
+		}
+		out = append(out, refund)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].CreatedAt.Before(out[j].CreatedAt)
+		}
+		return out[i].ID < out[j].ID
+	})
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+func (r *fakeRefunds) ListSucceededByPayment(ctx context.Context, tenantID, paymentID string) ([]domain.Refund, error) {
+	all, err := r.ListByPayment(ctx, tenantID, paymentID, nil, 0)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]domain.Refund, 0, len(all))
+	for _, refund := range all {
+		if refund.Status == domain.RefundSucceeded {
+			out = append(out, refund)
+		}
+	}
+	return out, nil
+}
+
+type fakeEventPublisher struct {
+	events []Event
+	err    error
+}
+
+func (p *fakeEventPublisher) Publish(_ context.Context, events ...Event) error {
+	if p.err != nil {
+		return p.err
+	}
+	p.events = append(p.events, events...)
+	return nil
+}
+
 type fakeAttempts struct {
 	items map[string]domain.PaymentAttempt
 }
@@ -304,6 +409,18 @@ func (fakePresenter) Authorized(p domain.PaymentIntent) (StoredResponse, error) 
 	}, nil
 }
 
+func (fakePresenter) Refunded(r domain.Refund) (StoredResponse, error) {
+	status := 202
+	if r.Status.IsFinal() {
+		status = 201
+	}
+	return StoredResponse{
+		Status:      status,
+		ContentType: "application/json",
+		Body:        []byte(fmt.Sprintf("refunded:%s:%s", r.ID, r.Status)),
+	}, nil
+}
+
 type fakeIdempotencyStore struct {
 	items  map[string]IdempotencyRecord
 	onWait func()
@@ -480,8 +597,9 @@ func (r *fakeProviderOperations) GetByAttempt(_ context.Context, tenantID, attem
 }
 
 type fakeLedgerPoster struct {
-	calls []ledgerapplication.RecordCaptureCommand
-	err   error
+	calls       []ledgerapplication.RecordCaptureCommand
+	refundCalls []ledgerapplication.RecordRefundCommand
+	err         error
 }
 
 func (p *fakeLedgerPoster) RecordCapture(_ context.Context, cmd ledgerapplication.RecordCaptureCommand) (ledgerdomain.JournalEntry, error) {
@@ -499,6 +617,7 @@ func (p *fakeLedgerPoster) RecordCapture(_ context.Context, cmd ledgerapplicatio
 }
 
 func (p *fakeLedgerPoster) RecordRefund(_ context.Context, cmd ledgerapplication.RecordRefundCommand) (ledgerdomain.JournalEntry, error) {
+	p.refundCalls = append(p.refundCalls, cmd)
 	if p.err != nil {
 		return ledgerdomain.JournalEntry{}, p.err
 	}
@@ -539,6 +658,8 @@ type harness struct {
 	gateway     *fakeGateway
 	idempotency *fakeIdempotencyStore
 	providerOps *fakeProviderOperations
+	refunds     *fakeRefunds
+	events      *fakeEventPublisher
 	ledger      *fakeLedgerPoster
 	fees        *fakeFeeSchedule
 	keySeq      int
@@ -559,6 +680,8 @@ func newHarness(t *testing.T) *harness {
 		gateway:     gateway,
 		idempotency: newFakeIdempotencyStore(),
 		providerOps: newFakeProviderOperations(),
+		refunds:     newFakeRefunds(),
+		events:      &fakeEventPublisher{},
 		ledger:      &fakeLedgerPoster{},
 		fees:        &fakeFeeSchedule{bps: 300},
 	}
@@ -574,6 +697,8 @@ func newHarness(t *testing.T) *harness {
 		DefaultProviderID:      "stub",
 		Idempotency:            h.idempotency,
 		ProviderOperations:     h.providerOps,
+		Refunds:                h.refunds,
+		Events:                 h.events,
 		Presenter:              fakePresenter{},
 		Ledger:                 h.ledger,
 		Fees:                   h.fees,

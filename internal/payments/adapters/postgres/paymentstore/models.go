@@ -113,20 +113,21 @@ type PaymentsIdempotencyKey struct {
 }
 
 type PaymentsPaymentIntent struct {
-	ID               string
-	TenantID         string
-	MerchantID       string
-	AmountMinor      int64
-	Currency         string
-	Status           string
-	CapturedMinor    int64
-	RefundedMinor    int64
-	Reference        string
-	Version          int64
-	CreatedAt        time.Time
-	UpdatedAt        time.Time
-	PendingOperation string
-	PendingAttemptID string
+	ID                    string
+	TenantID              string
+	MerchantID            string
+	AmountMinor           int64
+	Currency              string
+	Status                string
+	CapturedMinor         int64
+	RefundedMinor         int64
+	Reference             string
+	Version               int64
+	CreatedAt             time.Time
+	UpdatedAt             time.Time
+	PendingOperation      string
+	PendingAttemptID      string
+	RefundedReservedMinor int64
 }
 
 type PaymentsProviderOperation struct {
@@ -145,6 +146,21 @@ type PaymentsProviderOperation struct {
 	FinishedAt        *time.Time
 }
 
+type PaymentsRefund struct {
+	ID                string
+	TenantID          string
+	PaymentID         string
+	ProviderID        string
+	AmountMinor       int64
+	Currency          string
+	Status            string
+	ProviderReference string
+	FailureClass      string
+	Reason            string
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
+}
+
 type PaymentsStatusHistory struct {
 	ID         string
 	TenantID   string
@@ -154,6 +170,22 @@ type PaymentsStatusHistory struct {
 	ToStatus   string
 	Reason     string
 	OccurredAt time.Time
+}
+
+type PlatformOutbox struct {
+	ID            string
+	TenantID      string
+	AggregateType string
+	AggregateID   string
+	EventType     string
+	EventVersion  string
+	Payload       []byte
+	TraceParent   string
+	CreatedAt     time.Time
+	PublishedAt   *time.Time
+	Attempts      int32
+	NextAttemptAt *time.Time
+	LastError     string
 }
 
 type SimulatorSimulatorFault struct {

@@ -47,6 +47,9 @@ func (h *Handler) Register(r chi.Router) {
 	r.Post("/payments/{id}/capture", h.capturePayment)
 	r.Post("/payments/{id}/cancel", h.cancelPayment)
 	r.Get("/payments/{id}/attempts", h.listAttempts)
+	r.Post("/payments/{id}/refunds", h.refundPayment)
+	r.Get("/payments/{id}/refunds", h.listRefunds)
+	r.Get("/refunds/{id}", h.getRefund)
 }
 
 func (h *Handler) createPayment(w http.ResponseWriter, r *http.Request) {
@@ -297,10 +300,106 @@ func (h *Handler) listAttempts(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, toAttemptsPageResponse(page))
 }
 
+func (h *Handler) refundPayment(w http.ResponseWriter, r *http.Request) {
+	principal, ok := auth.PrincipalFrom(r.Context())
+	if !ok {
+		writeUnauthorized(w, r)
+		return
+	}
+	if !h.authorize(w, r, identitydomain.ScopePaymentsWrite) {
+		return
+	}
+	idempotencyKey := r.Header.Get("Idempotency-Key")
+	if idempotencyKey == "" {
+		writeProblem(w, r, http.StatusBadRequest, "VALIDATION_ERROR", "Validation failed", "Idempotency-Key header is required")
+		return
+	}
+	var req refundPaymentRequest
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeProblem(w, r, http.StatusBadRequest, "INVALID_REQUEST", "Invalid request", err.Error())
+		return
+	}
+	if h.rejectTenantOverride(w, r, principal.TenantID, req.TenantID) {
+		return
+	}
+	amount, err := domain.NewMoney(req.Amount.MinorUnits, req.Amount.Currency)
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	refund, err := h.service.RefundPayment(r.Context(), application.RefundPaymentCommand{
+		TenantID:       principal.TenantID,
+		PaymentID:      chi.URLParam(r, "id"),
+		IdempotencyKey: idempotencyKey,
+		Amount:         amount,
+		Reason:         req.Reason,
+	})
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	status := refundHTTPStatus(refund.Status)
+	if status == http.StatusCreated {
+		w.Header().Set("Location", "/v1/refunds/"+refund.ID)
+	}
+	writeJSON(w, status, toRefundResponse(refund))
+}
+
+func (h *Handler) getRefund(w http.ResponseWriter, r *http.Request) {
+	principal, ok := auth.PrincipalFrom(r.Context())
+	if !ok {
+		writeUnauthorized(w, r)
+		return
+	}
+	if !h.authorize(w, r, identitydomain.ScopePaymentsRead) {
+		return
+	}
+	if h.rejectTenantOverride(w, r, principal.TenantID, "") {
+		return
+	}
+	refund, err := h.service.GetRefund(r.Context(), principal.TenantID, chi.URLParam(r, "id"))
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, toRefundResponse(refund))
+}
+
+func (h *Handler) listRefunds(w http.ResponseWriter, r *http.Request) {
+	principal, ok := auth.PrincipalFrom(r.Context())
+	if !ok {
+		writeUnauthorized(w, r)
+		return
+	}
+	if !h.authorize(w, r, identitydomain.ScopePaymentsRead) {
+		return
+	}
+	if h.rejectTenantOverride(w, r, principal.TenantID, "") {
+		return
+	}
+	limit := 0
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed < minLimit || parsed > maxLimit {
+			writeProblem(w, r, http.StatusBadRequest, "INVALID_REQUEST", "Invalid request", "limit must be an integer between 1 and 100")
+			return
+		}
+		limit = parsed
+	}
+	page, err := h.service.ListRefunds(r.Context(), principal.TenantID, chi.URLParam(r, "id"), r.URL.Query().Get("cursor"), limit)
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, toRefundsPageResponse(page))
+}
+
 func (h *Handler) writeError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
-	case errors.Is(err, application.ErrPaymentNotFound), errors.Is(err, application.ErrAttemptNotFound):
+	case errors.Is(err, application.ErrPaymentNotFound), errors.Is(err, application.ErrAttemptNotFound), errors.Is(err, application.ErrRefundNotFound):
 		writeProblem(w, r, http.StatusNotFound, "NOT_FOUND", "Resource not found", "the requested resource does not exist")
+	case errors.Is(err, application.ErrRefundConflict):
+		writeProblem(w, r, http.StatusConflict, "STATE_CONFLICT", "Refund conflict", err.Error())
 	case errors.Is(err, application.ErrMerchantNotFound):
 		writeProblem(w, r, http.StatusUnprocessableEntity, "VALIDATION_ERROR", "Validation failed", "merchant does not exist for this tenant")
 	case errors.Is(err, application.ErrInvalidCursor):

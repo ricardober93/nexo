@@ -269,6 +269,123 @@ paths:
           $ref: '#/components/responses/TooManyRequests'
         '500':
           $ref: '#/components/responses/Problem'
+  /v1/payments/{id}/refunds:
+    post:
+      operationId: refundPayment
+      summary: Solicita un reembolso parcial o total sobre un pago capturado
+      description: |
+        Requiere Idempotency-Key. Reserva el importe de forma atomica antes de
+        llamar al proveedor. Devuelve 201 cuando el reembolso alcanza un estado
+        definitivo (SUCCEEDED o FAILED) y 202 cuando queda PROCESSING o UNKNOWN
+        con su reserva visible. La misma clave con el mismo payload devuelve el
+        mismo reembolso; con otro payload devuelve 409 IDEMPOTENCY_KEY_REUSED.
+        Un importe que excede lo disponible o un pago no capturado devuelve 409.
+      security:
+        - bearerAuth: []
+        - apiKeyAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PaymentId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefundPaymentRequest'
+      responses:
+        '201':
+          description: Reembolso definitivo o replay de la respuesta original
+          headers:
+            Location:
+              description: Ruta del reembolso creado
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Refund'
+        '202':
+          description: Reembolso pendiente o incierto con reserva visible
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Refund'
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '409':
+          $ref: '#/components/responses/Problem'
+        '422':
+          $ref: '#/components/responses/Problem'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/Problem'
+    get:
+      operationId: listPaymentRefunds
+      summary: Lista los reembolsos de un pago en orden cronologico
+      security:
+        - bearerAuth: []
+        - apiKeyAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PaymentId'
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Pagina de reembolsos
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RefundsPage'
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/Problem'
+  /v1/refunds/{id}:
+    get:
+      operationId: getRefund
+      summary: Consulta un reembolso del tenant autenticado
+      security:
+        - bearerAuth: []
+        - apiKeyAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            minLength: 1
+      responses:
+        '200':
+          description: Reembolso encontrado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Refund'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/Problem'
   /v1/ledger/entries:
     get:
       operationId: listLedgerEntries
@@ -615,6 +732,69 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/PaymentAttempt'
+        next_cursor:
+          type: string
+    RefundStatus:
+      type: string
+      enum: [PENDING, PROCESSING, SUCCEEDED, FAILED, UNKNOWN]
+    RefundPaymentRequest:
+      type: object
+      additionalProperties: false
+      required: [amount]
+      properties:
+        amount:
+          $ref: '#/components/schemas/Money'
+        reason:
+          type: string
+          maxLength: 500
+    Refund:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - payment_id
+        - provider_id
+        - amount
+        - reserved_amount
+        - status
+        - reason
+        - created_at
+        - updated_at
+      properties:
+        id:
+          type: string
+        payment_id:
+          type: string
+        provider_id:
+          type: string
+        amount:
+          $ref: '#/components/schemas/Money'
+        reserved_amount:
+          $ref: '#/components/schemas/Money'
+        status:
+          $ref: '#/components/schemas/RefundStatus'
+        provider_reference:
+          type: string
+        failure_class:
+          type: string
+          enum: [DECLINED, REJECTED, UNAVAILABLE, UNKNOWN_OUTCOME]
+        reason:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    RefundsPage:
+      type: object
+      additionalProperties: false
+      required: [data]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/Refund'
         next_cursor:
           type: string
     LedgerPosting:

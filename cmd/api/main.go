@@ -31,6 +31,7 @@ import (
 	"github.com/ricardober93/nexo/internal/platform/config"
 	"github.com/ricardober93/nexo/internal/platform/httpserver"
 	"github.com/ricardober93/nexo/internal/platform/idgen"
+	"github.com/ricardober93/nexo/internal/platform/outbox"
 	"github.com/ricardober93/nexo/internal/platform/postgres"
 	"github.com/ricardober93/nexo/internal/platform/problem"
 	"github.com/ricardober93/nexo/internal/platform/ratelimit"
@@ -123,6 +124,8 @@ func run() error {
 		DefaultProviderID:      defaultProviderID,
 		Idempotency:            paymentpostgres.NewIdempotencyStore(pool),
 		ProviderOperations:     paymentpostgres.NewProviderOperationRepository(pool),
+		Refunds:                paymentpostgres.NewRefundRepository(pool),
+		Events:                 outbox.NewPublisher(pool),
 		Presenter:              paymenthttp.Presenter{},
 		Ledger:                 ledgerService,
 		Fees:                   feeSchedule,

@@ -24,6 +24,20 @@ func (Presenter) Authorized(payment domain.PaymentIntent) (application.StoredRes
 	return renderPayment(operationStatus(payment.Status), payment)
 }
 
+// Refunded renders a refund response: 201 for a definitive state and 202 for
+// a pending or unknown one.
+func (Presenter) Refunded(refund domain.Refund) (application.StoredResponse, error) {
+	body, err := json.Marshal(toRefundResponse(refund))
+	if err != nil {
+		return application.StoredResponse{}, err
+	}
+	return application.StoredResponse{
+		Status:      refundHTTPStatus(refund.Status),
+		ContentType: "application/json",
+		Body:        body,
+	}, nil
+}
+
 func renderPayment(status int, payment domain.PaymentIntent) (application.StoredResponse, error) {
 	body, err := json.Marshal(toPaymentResponse(payment))
 	if err != nil {

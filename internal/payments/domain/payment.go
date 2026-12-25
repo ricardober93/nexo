@@ -7,19 +7,20 @@ import (
 
 // PaymentIntent is the aggregate root of a payment.
 type PaymentIntent struct {
-	ID               string
-	TenantID         string
-	MerchantID       string
-	Reference        string
-	Amount           Money
-	Status           PaymentStatus
-	CapturedAmount   Money
-	RefundedAmount   Money
-	PendingOperation AttemptOperation
-	PendingAttemptID string
-	Version          int64
-	CreatedAt        time.Time
-	UpdatedAt        time.Time
+	ID                     string
+	TenantID               string
+	MerchantID             string
+	Reference              string
+	Amount                 Money
+	Status                 PaymentStatus
+	CapturedAmount         Money
+	RefundedAmount         Money
+	RefundedReservedAmount Money
+	PendingOperation       AttemptOperation
+	PendingAttemptID       string
+	Version                int64
+	CreatedAt              time.Time
+	UpdatedAt              time.Time
 }
 
 // NewPaymentIntent creates a payment in CREATED status with optimistic
@@ -40,17 +41,18 @@ func NewPaymentIntent(id, tenantID, merchantID, reference string, amount Money, 
 	}
 	ts := now.UTC()
 	return PaymentIntent{
-		ID:             id,
-		TenantID:       tenantID,
-		MerchantID:     merchantID,
-		Reference:      reference,
-		Amount:         amount,
-		Status:         PaymentCreated,
-		CapturedAmount: zero,
-		RefundedAmount: zero,
-		Version:        1,
-		CreatedAt:      ts,
-		UpdatedAt:      ts,
+		ID:                     id,
+		TenantID:               tenantID,
+		MerchantID:             merchantID,
+		Reference:              reference,
+		Amount:                 amount,
+		Status:                 PaymentCreated,
+		CapturedAmount:         zero,
+		RefundedAmount:         zero,
+		RefundedReservedAmount: zero,
+		Version:                1,
+		CreatedAt:              ts,
+		UpdatedAt:              ts,
 	}, nil
 }
 
@@ -210,6 +212,114 @@ func (p *PaymentIntent) ApplyRefundSettled(amount Money, now time.Time) error {
 		p.Status = PaymentPartiallyRefunded
 	}
 	p.touch(now)
+	return nil
+}
+
+// ReserveRefund atomically reserves part of the captured amount for a refund
+// without changing the payment status; the status only reflects settled
+// refunds.
+func (p *PaymentIntent) ReserveRefund(refundID string, amount Money, now time.Time) error {
+	if refundID == "" {
+		return fmt.Errorf("%w: refund id is required", ErrInvalidArgument)
+	}
+	if err := p.validateRefundAmount(amount); err != nil {
+		return err
+	}
+	if p.Status != PaymentCaptured && p.Status != PaymentPartiallyRefunded {
+		return fmt.Errorf("%w: cannot reserve a refund on a payment in status %s", ErrInvalidTransition, p.Status)
+	}
+	total, err := p.RefundedAmount.Add(p.RefundedReservedAmount)
+	if err != nil {
+		return err
+	}
+	total, err = total.Add(amount)
+	if err != nil {
+		return err
+	}
+	if total.MinorUnits > p.CapturedAmount.MinorUnits {
+		available := p.CapturedAmount.MinorUnits - p.RefundedAmount.MinorUnits - p.RefundedReservedAmount.MinorUnits
+		return fmt.Errorf("%w: refund of %d exceeds available captured amount %d", ErrInsufficientAmount, amount.MinorUnits, available)
+	}
+	reserved, err := p.RefundedReservedAmount.Add(amount)
+	if err != nil {
+		return err
+	}
+	p.RefundedReservedAmount = reserved
+	p.touch(now)
+	return nil
+}
+
+// SettleRefund converts a reserved refund into a settled refund and derives
+// the payment status from the settled total (PARTIALLY_REFUNDED or REFUNDED).
+func (p *PaymentIntent) SettleRefund(refundID string, amount Money, now time.Time) error {
+	if refundID == "" {
+		return fmt.Errorf("%w: refund id is required", ErrInvalidArgument)
+	}
+	if err := p.validateRefundAmount(amount); err != nil {
+		return err
+	}
+	if p.Status != PaymentCaptured && p.Status != PaymentPartiallyRefunded {
+		return fmt.Errorf("%w: cannot settle a refund on a payment in status %s", ErrInvalidTransition, p.Status)
+	}
+	if amount.MinorUnits > p.RefundedReservedAmount.MinorUnits {
+		return fmt.Errorf("%w: refund of %d exceeds reserved amount %d", ErrInsufficientAmount, amount.MinorUnits, p.RefundedReservedAmount.MinorUnits)
+	}
+	reserved, err := p.RefundedReservedAmount.Sub(amount)
+	if err != nil {
+		return err
+	}
+	refunded, err := p.RefundedAmount.Add(amount)
+	if err != nil {
+		return err
+	}
+	if refunded.MinorUnits > p.CapturedAmount.MinorUnits {
+		return fmt.Errorf("%w: refund of %d exceeds captured amount %d", ErrInsufficientAmount, amount.MinorUnits, p.CapturedAmount.MinorUnits)
+	}
+	p.RefundedReservedAmount = reserved
+	p.RefundedAmount = refunded
+	if p.RefundedAmount.MinorUnits == p.CapturedAmount.MinorUnits {
+		p.Status = PaymentRefunded
+	} else {
+		p.Status = PaymentPartiallyRefunded
+	}
+	p.touch(now)
+	return nil
+}
+
+// ReleaseRefund releases a reserved refund that had no external effect,
+// making the amount available again without changing the payment status.
+func (p *PaymentIntent) ReleaseRefund(refundID string, amount Money, now time.Time) error {
+	if refundID == "" {
+		return fmt.Errorf("%w: refund id is required", ErrInvalidArgument)
+	}
+	if err := p.validateRefundAmount(amount); err != nil {
+		return err
+	}
+	if p.Status != PaymentCaptured && p.Status != PaymentPartiallyRefunded {
+		return fmt.Errorf("%w: cannot release a refund on a payment in status %s", ErrInvalidTransition, p.Status)
+	}
+	if amount.MinorUnits > p.RefundedReservedAmount.MinorUnits {
+		return fmt.Errorf("%w: release of %d exceeds reserved amount %d", ErrInsufficientAmount, amount.MinorUnits, p.RefundedReservedAmount.MinorUnits)
+	}
+	reserved, err := p.RefundedReservedAmount.Sub(amount)
+	if err != nil {
+		return err
+	}
+	p.RefundedReservedAmount = reserved
+	p.touch(now)
+	return nil
+}
+
+func (p *PaymentIntent) validateRefundAmount(amount Money) error {
+	if err := amount.validate(); err != nil {
+		return err
+	}
+	if amount.MinorUnits <= 0 {
+		return fmt.Errorf("%w: refund amount must be positive", ErrInvalidAmount)
+	}
+	if p.CapturedAmount.Currency == "" || amount.Currency != p.CapturedAmount.Currency {
+		return fmt.Errorf("%w: refund currency %s does not match captured currency %s", ErrCurrencyMismatch, amount.Currency, p.CapturedAmount.Currency)
+	}
 	return nil
 }
 

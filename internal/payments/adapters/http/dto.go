@@ -2,6 +2,7 @@
 package paymenthttp
 
 import (
+	"net/http"
 	"time"
 
 	"github.com/ricardober93/nexo/internal/payments/application"
@@ -23,6 +24,12 @@ type createPaymentRequest struct {
 type capturePaymentRequest struct {
 	TenantID string    `json:"tenant_id,omitempty"`
 	Amount   *moneyDTO `json:"amount"`
+}
+
+type refundPaymentRequest struct {
+	TenantID string   `json:"tenant_id,omitempty"`
+	Amount   moneyDTO `json:"amount"`
+	Reason   string   `json:"reason"`
 }
 
 type paymentResponse struct {
@@ -53,6 +60,25 @@ type attemptResponse struct {
 type attemptsPageResponse struct {
 	Data       []attemptResponse `json:"data"`
 	NextCursor string            `json:"next_cursor,omitempty"`
+}
+
+type refundResponse struct {
+	ID                string    `json:"id"`
+	PaymentID         string    `json:"payment_id"`
+	ProviderID        string    `json:"provider_id"`
+	Amount            moneyDTO  `json:"amount"`
+	ReservedAmount    moneyDTO  `json:"reserved_amount"`
+	Status            string    `json:"status"`
+	ProviderReference string    `json:"provider_reference,omitempty"`
+	FailureClass      string    `json:"failure_class,omitempty"`
+	Reason            string    `json:"reason"`
+	CreatedAt         time.Time `json:"created_at"`
+	UpdatedAt         time.Time `json:"updated_at"`
+}
+
+type refundsPageResponse struct {
+	Data       []refundResponse `json:"data"`
+	NextCursor string           `json:"next_cursor,omitempty"`
 }
 
 func toMoneyDTO(m domain.Money) moneyDTO {
@@ -94,4 +120,35 @@ func toAttemptsPageResponse(page application.Page[domain.PaymentAttempt]) attemp
 		data = append(data, toAttemptResponse(attempt))
 	}
 	return attemptsPageResponse{Data: data, NextCursor: page.NextCursor}
+}
+
+func toRefundResponse(r domain.Refund) refundResponse {
+	return refundResponse{
+		ID:                r.ID,
+		PaymentID:         r.PaymentID,
+		ProviderID:        r.ProviderID,
+		Amount:            toMoneyDTO(r.Amount),
+		ReservedAmount:    toMoneyDTO(r.ReservedAmount),
+		Status:            string(r.Status),
+		ProviderReference: r.ProviderReference,
+		FailureClass:      string(r.FailureClass),
+		Reason:            r.Reason,
+		CreatedAt:         r.CreatedAt.UTC(),
+		UpdatedAt:         r.UpdatedAt.UTC(),
+	}
+}
+
+func toRefundsPageResponse(page application.Page[domain.Refund]) refundsPageResponse {
+	data := make([]refundResponse, 0, len(page.Data))
+	for _, refund := range page.Data {
+		data = append(data, toRefundResponse(refund))
+	}
+	return refundsPageResponse{Data: data, NextCursor: page.NextCursor}
+}
+
+func refundHTTPStatus(status domain.RefundStatus) int {
+	if status.IsFinal() {
+		return http.StatusCreated
+	}
+	return http.StatusAccepted
 }

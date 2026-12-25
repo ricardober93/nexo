@@ -1,22 +1,25 @@
 -- name: CreatePayment :exec
 INSERT INTO payments_payment_intents (
     id, tenant_id, merchant_id, amount_minor, currency, status,
-    captured_minor, refunded_minor, pending_operation, pending_attempt_id,
+    captured_minor, refunded_minor, refunded_reserved_minor,
+    pending_operation, pending_attempt_id,
     reference, version, created_at, updated_at
 ) VALUES (
-    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14
+    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15
 );
 
 -- name: GetPayment :one
 SELECT id, tenant_id, merchant_id, amount_minor, currency, status,
-       captured_minor, refunded_minor, pending_operation, pending_attempt_id,
+       captured_minor, refunded_minor, refunded_reserved_minor,
+       pending_operation, pending_attempt_id,
        reference, version, created_at, updated_at
 FROM payments_payment_intents
 WHERE tenant_id = $1 AND id = $2;
 
 -- name: GetPaymentForUpdate :one
 SELECT id, tenant_id, merchant_id, amount_minor, currency, status,
-       captured_minor, refunded_minor, pending_operation, pending_attempt_id,
+       captured_minor, refunded_minor, refunded_reserved_minor,
+       pending_operation, pending_attempt_id,
        reference, version, created_at, updated_at
 FROM payments_payment_intents
 WHERE tenant_id = $1 AND id = $2
@@ -27,11 +30,26 @@ UPDATE payments_payment_intents
 SET status = $3,
     captured_minor = $4,
     refunded_minor = $5,
-    pending_operation = $6,
-    pending_attempt_id = $7,
-    version = $8,
-    updated_at = $9
-WHERE tenant_id = $1 AND id = $2 AND version = $10;
+    refunded_reserved_minor = $6,
+    pending_operation = $7,
+    pending_attempt_id = $8,
+    version = $9,
+    updated_at = $10
+WHERE tenant_id = $1 AND id = $2 AND version = $11;
+
+-- name: ReservePaymentRefund :one
+UPDATE payments_payment_intents
+SET refunded_reserved_minor = refunded_reserved_minor + $3,
+    version = version + 1,
+    updated_at = $4
+WHERE tenant_id = $1 AND id = $2
+  AND status IN ('CAPTURED', 'PARTIALLY_REFUNDED')
+  AND currency = $5
+  AND refunded_minor + refunded_reserved_minor + $3 <= captured_minor
+RETURNING id, tenant_id, merchant_id, amount_minor, currency, status,
+          captured_minor, refunded_minor, refunded_reserved_minor,
+          pending_operation, pending_attempt_id,
+          reference, version, created_at, updated_at;
 
 -- name: CreateAttempt :exec
 INSERT INTO payments_attempts (

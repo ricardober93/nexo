@@ -16,6 +16,7 @@ import (
 const (
 	OperationCreatePayment    = "payment.create"
 	OperationAuthorizePayment = "payment.authorize"
+	OperationRefundPayment    = "refund"
 )
 
 const (
@@ -89,6 +90,7 @@ type IdempotencyStore interface {
 type PaymentPresenter interface {
 	Created(payment domain.PaymentIntent) (StoredResponse, error)
 	Authorized(payment domain.PaymentIntent) (StoredResponse, error)
+	Refunded(refund domain.Refund) (StoredResponse, error)
 }
 
 // PaymentResult is the outcome of an idempotent payment operation.
@@ -112,6 +114,12 @@ type createPaymentPayload struct {
 
 type authorizePayload struct {
 	PaymentID string `json:"payment_id"`
+}
+
+type refundPayload struct {
+	PaymentID string       `json:"payment_id"`
+	Amount    moneyPayload `json:"amount"`
+	Reason    string       `json:"reason"`
 }
 
 // CanonicalPayloadHash returns the SHA-256 of the canonical JSON encoding of v:
