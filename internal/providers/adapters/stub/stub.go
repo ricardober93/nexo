@@ -10,13 +10,22 @@ import (
 	"github.com/ricardober93/nexo/internal/providers"
 )
 
+// Operation identifies which stub behavior is configured.
+type Operation string
+
+const (
+	OperationAuthorize Operation = "AUTHORIZE"
+	OperationCapture   Operation = "CAPTURE"
+	OperationCancel    Operation = "CANCEL"
+)
+
 // Outcome is a scripted provider response.
 type Outcome struct {
 	Result providers.OperationResult
 	Err    error
 }
 
-// Success returns an outcome where the provider authorizes the payment.
+// Success returns an outcome where the provider processes the operation.
 func Success() Outcome {
 	return Outcome{Result: providers.OperationResult{Status: providers.StatusSucceeded}}
 }
@@ -31,33 +40,82 @@ func UnknownOutcome() Outcome {
 	return Outcome{Result: providers.OperationResult{Status: providers.StatusUnknown, FailureClass: providers.FailureUnknownOutcome}}
 }
 
-// Gateway is an in-memory providers.Gateway. Queued outcomes are consumed in
-// order before falling back to the default outcome.
+// Outcomes groups the default outcome for each operation.
+type Outcomes struct {
+	Authorize Outcome
+	Capture   Outcome
+	Cancel    Outcome
+}
+
+// AllSuccess returns an Outcomes where every operation succeeds.
+func AllSuccess() Outcomes {
+	return Outcomes{Authorize: Success(), Capture: Success(), Cancel: Success()}
+}
+
+// Gateway is an in-memory providers.Gateway. Queued outcomes per operation are
+// consumed in order before falling back to that operation's default outcome.
 type Gateway struct {
-	mu             sync.Mutex
-	defaultOutcome Outcome
-	queue          []Outcome
+	mu       sync.Mutex
+	defaults map[Operation]Outcome
+	queues   map[Operation][]Outcome
 }
 
-// New returns a stub that authorizes every payment.
+// New returns a stub where every operation succeeds.
 func New() *Gateway {
-	return NewWithOutcome(Success())
+	return NewWithOutcomes(AllSuccess())
 }
 
-// NewWithOutcome returns a stub with a default outcome.
+// NewWithOutcome returns a stub whose default outcome is shared by every operation.
 func NewWithOutcome(defaultOutcome Outcome) *Gateway {
-	return &Gateway{defaultOutcome: defaultOutcome}
+	return NewWithOutcomes(Outcomes{
+		Authorize: defaultOutcome,
+		Capture:   defaultOutcome,
+		Cancel:    defaultOutcome,
+	})
 }
 
-// Enqueue adds outcomes that will be returned by the next calls.
-func (g *Gateway) Enqueue(outcomes ...Outcome) {
+// NewWithOutcomes returns a stub with a default outcome per operation.
+func NewWithOutcomes(outcomes Outcomes) *Gateway {
+	return &Gateway{
+		defaults: map[Operation]Outcome{
+			OperationAuthorize: outcomes.Authorize,
+			OperationCapture:   outcomes.Capture,
+			OperationCancel:    outcomes.Cancel,
+		},
+		queues: map[Operation][]Outcome{},
+	}
+}
+
+// SetDefault changes the default outcome of one operation.
+func (g *Gateway) SetDefault(operation Operation, outcome Outcome) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.queue = append(g.queue, outcomes...)
+	g.defaults[operation] = outcome
+}
+
+// Enqueue adds outcomes that will be returned by the next calls of an operation.
+func (g *Gateway) Enqueue(operation Operation, outcomes ...Outcome) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.queues[operation] = append(g.queues[operation], outcomes...)
 }
 
 // Authorize implements providers.Gateway.
 func (g *Gateway) Authorize(ctx context.Context, req providers.AuthorizeRequest) (providers.OperationResult, error) {
+	return g.execute(ctx, OperationAuthorize, req.IdempotencyKey)
+}
+
+// Capture implements providers.Gateway.
+func (g *Gateway) Capture(ctx context.Context, req providers.CaptureRequest) (providers.OperationResult, error) {
+	return g.execute(ctx, OperationCapture, req.IdempotencyKey)
+}
+
+// Cancel implements providers.Gateway.
+func (g *Gateway) Cancel(ctx context.Context, req providers.CancelRequest) (providers.OperationResult, error) {
+	return g.execute(ctx, OperationCancel, req.IdempotencyKey)
+}
+
+func (g *Gateway) execute(ctx context.Context, operation Operation, idempotencyKey string) (providers.OperationResult, error) {
 	if err := ctx.Err(); err != nil {
 		return providers.OperationResult{}, &providers.Error{
 			Class:   providers.ErrorClassUnknownOutcome,
@@ -67,16 +125,19 @@ func (g *Gateway) Authorize(ctx context.Context, req providers.AuthorizeRequest)
 	}
 
 	g.mu.Lock()
-	outcome := g.defaultOutcome
-	if len(g.queue) > 0 {
-		outcome = g.queue[0]
-		g.queue = g.queue[1:]
+	outcome, ok := g.defaults[operation]
+	if !ok {
+		outcome = Success()
+	}
+	if queue := g.queues[operation]; len(queue) > 0 {
+		outcome = queue[0]
+		g.queues[operation] = queue[1:]
 	}
 	g.mu.Unlock()
 
 	result := outcome.Result
 	if result.Status == providers.StatusSucceeded && result.ProviderReference == "" {
-		result.ProviderReference = "stub_" + req.IdempotencyKey
+		result.ProviderReference = "stub_" + idempotencyKey
 	}
 	return result, outcome.Err
 }

@@ -149,24 +149,38 @@ func buildRouter(cfg config.Config, logger *slog.Logger, pool *pgxpool.Pool, ser
 }
 
 func buildStubGateway(cfg config.Config) (providers.Gateway, error) {
-	var outcome stub.Outcome
-	switch strings.ToUpper(cfg.StubAuthorizeOutcome) {
+	authorize, err := parseStubOutcome("NEXO_STUB_AUTHORIZE_OUTCOME", cfg.StubAuthorizeOutcome, cfg.StubFailureClass)
+	if err != nil {
+		return nil, err
+	}
+	capture, err := parseStubOutcome("NEXO_STUB_CAPTURE_OUTCOME", cfg.StubCaptureOutcome, cfg.StubFailureClass)
+	if err != nil {
+		return nil, err
+	}
+	cancel, err := parseStubOutcome("NEXO_STUB_CANCEL_OUTCOME", cfg.StubCancelOutcome, cfg.StubFailureClass)
+	if err != nil {
+		return nil, err
+	}
+	return stub.NewWithOutcomes(stub.Outcomes{Authorize: authorize, Capture: capture, Cancel: cancel}), nil
+}
+
+func parseStubOutcome(envName, rawOutcome, rawFailureClass string) (stub.Outcome, error) {
+	switch strings.ToUpper(rawOutcome) {
 	case providers.StatusSucceeded:
-		outcome = stub.Success()
+		return stub.Success(), nil
 	case providers.StatusFailed:
-		failureClass := strings.ToUpper(cfg.StubFailureClass)
+		failureClass := strings.ToUpper(rawFailureClass)
 		switch failureClass {
 		case providers.FailureDeclined, providers.FailureRejected, providers.FailureUnavailable:
 		default:
-			return nil, fmt.Errorf("NEXO_STUB_FAILURE_CLASS: unsupported value %q", cfg.StubFailureClass)
+			return stub.Outcome{}, fmt.Errorf("NEXO_STUB_FAILURE_CLASS: unsupported value %q", rawFailureClass)
 		}
-		outcome = stub.Outcome{Result: providers.OperationResult{Status: providers.StatusFailed, FailureClass: failureClass}}
+		return stub.Outcome{Result: providers.OperationResult{Status: providers.StatusFailed, FailureClass: failureClass}}, nil
 	case providers.StatusUnknown:
-		outcome = stub.UnknownOutcome()
+		return stub.UnknownOutcome(), nil
 	default:
-		return nil, fmt.Errorf("NEXO_STUB_AUTHORIZE_OUTCOME: unsupported value %q", cfg.StubAuthorizeOutcome)
+		return stub.Outcome{}, fmt.Errorf("%s: unsupported value %q", envName, rawOutcome)
 	}
-	return stub.NewWithOutcome(outcome), nil
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {

@@ -430,6 +430,65 @@ func countPayments(t *testing.T, tenantID string) int {
 	return count
 }
 
+func scalarInt(t *testing.T, query string, args ...any) int {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	pool, err := pgxpool.New(ctx, dbURL)
+	if err != nil {
+		t.Fatalf("connect db: %v", err)
+	}
+	defer pool.Close()
+
+	var value int
+	if err := pool.QueryRow(ctx, query, args...).Scan(&value); err != nil {
+		t.Fatalf("query %q: %v", query, err)
+	}
+	return value
+}
+
+type requestSpec struct {
+	method string
+	path   string
+}
+
+type concurrentResult struct {
+	resp apiResponse
+	err  error
+}
+
+func doConcurrently(api *apiClient, requests []requestSpec) []concurrentResult {
+	results := make([]concurrentResult, len(requests))
+	var wg sync.WaitGroup
+	for i, spec := range requests {
+		wg.Add(1)
+		go func(i int, method, path string) {
+			defer wg.Done()
+			req, err := http.NewRequest(method, api.baseURL+path, nil)
+			if err != nil {
+				results[i] = concurrentResult{err: err}
+				return
+			}
+			req.Header.Set("Authorization", "Bearer "+api.token)
+			resp, err := api.http.Do(req)
+			if err != nil {
+				results[i] = concurrentResult{err: err}
+				return
+			}
+			defer func() { _ = resp.Body.Close() }()
+			raw, err := io.ReadAll(resp.Body)
+			if err != nil {
+				results[i] = concurrentResult{err: err}
+				return
+			}
+			results[i] = concurrentResult{resp: apiResponse{Status: resp.StatusCode, Header: resp.Header, Body: raw}}
+		}(i, spec.method, spec.path)
+	}
+	wg.Wait()
+	return results
+}
+
 func insertAttempt(t *testing.T, tenantID, paymentID, attemptID string, createdAt time.Time) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/ricardober93/nexo/internal/payments/adapters/postgres/paymentstore"
@@ -43,6 +44,10 @@ func (r *AttemptRepository) Create(ctx context.Context, a domain.PaymentAttempt)
 		UpdatedAt:         a.UpdatedAt,
 	})
 	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+			return fmt.Errorf("%w: an active attempt already exists for this payment", application.ErrVersionConflict)
+		}
 		return fmt.Errorf("create attempt: %w", err)
 	}
 	return nil

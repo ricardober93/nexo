@@ -121,6 +121,84 @@ paths:
           $ref: '#/components/responses/Problem'
         '500':
           $ref: '#/components/responses/Problem'
+  /v1/payments/{id}/capture:
+    post:
+      operationId: capturePayment
+      summary: Captura el importe completo autorizado del pago
+      description: |
+        Captura unica y completa del importe autorizado. Devuelve 200 cuando el pago
+        queda en un estado definitivo (CAPTURED, o AUTHORIZED si el proveedor rechaza
+        la captura) y 202 cuando el resultado es incierto (UNKNOWN o PROCESSING).
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PaymentId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CapturePaymentRequest'
+      responses:
+        '200':
+          description: Resultado definitivo de la captura
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Payment'
+        '202':
+          description: Resultado pendiente o incierto
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Payment'
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '409':
+          $ref: '#/components/responses/Problem'
+        '422':
+          $ref: '#/components/responses/Problem'
+        '500':
+          $ref: '#/components/responses/Problem'
+  /v1/payments/{id}/cancel:
+    post:
+      operationId: cancelPayment
+      summary: Cancela el pago
+      description: |
+        Cancela un pago en CREATED sin llamar al proveedor, o cancela una autorizacion
+        en AUTHORIZED. Devuelve 200 en estado definitivo (CANCELED, o AUTHORIZED si el
+        proveedor rechaza la cancelacion) y 202 cuando el resultado es incierto.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PaymentId'
+      responses:
+        '200':
+          description: Resultado definitivo de la cancelacion
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Payment'
+        '202':
+          description: Resultado pendiente o incierto
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Payment'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '409':
+          $ref: '#/components/responses/Problem'
+        '422':
+          $ref: '#/components/responses/Problem'
+        '500':
+          $ref: '#/components/responses/Problem'
   /v1/payments/{id}/attempts:
     get:
       operationId: listPaymentAttempts
@@ -215,6 +293,12 @@ components:
         reference:
           type: string
           maxLength: 255
+    CapturePaymentRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        amount:
+          $ref: '#/components/schemas/Money'
     PaymentStatus:
       type: string
       enum:

@@ -19,6 +19,10 @@ type createPaymentRequest struct {
 	Reference  string   `json:"reference"`
 }
 
+type capturePaymentRequest struct {
+	Amount *moneyDTO `json:"amount"`
+}
+
 type paymentResponse struct {
 	ID             string    `json:"id"`
 	MerchantID     string    `json:"merchant_id"`

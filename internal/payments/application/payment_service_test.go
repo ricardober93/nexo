@@ -160,16 +160,26 @@ type fakeGateway struct {
 	calls            []providers.AuthorizeRequest
 	results          []providers.OperationResult
 	errs             []error
+	captureCalls     []providers.CaptureRequest
+	captureResults   []providers.OperationResult
+	captureErrs      []error
+	cancelCalls      []providers.CancelRequest
+	cancelResults    []providers.OperationResult
+	cancelErrs       []error
 	txOpen           *int
 	txOpenDuringCall []int
+}
+
+func (g *fakeGateway) recordTx() {
+	if g.txOpen != nil {
+		g.txOpenDuringCall = append(g.txOpenDuringCall, *g.txOpen)
+	}
 }
 
 func (g *fakeGateway) Authorize(_ context.Context, req providers.AuthorizeRequest) (providers.OperationResult, error) {
 	idx := len(g.calls)
 	g.calls = append(g.calls, req)
-	if g.txOpen != nil {
-		g.txOpenDuringCall = append(g.txOpenDuringCall, *g.txOpen)
-	}
+	g.recordTx()
 	var result providers.OperationResult
 	var err error
 	if idx < len(g.results) {
@@ -177,6 +187,36 @@ func (g *fakeGateway) Authorize(_ context.Context, req providers.AuthorizeReques
 	}
 	if idx < len(g.errs) {
 		err = g.errs[idx]
+	}
+	return result, err
+}
+
+func (g *fakeGateway) Capture(_ context.Context, req providers.CaptureRequest) (providers.OperationResult, error) {
+	idx := len(g.captureCalls)
+	g.captureCalls = append(g.captureCalls, req)
+	g.recordTx()
+	var result providers.OperationResult
+	var err error
+	if idx < len(g.captureResults) {
+		result = g.captureResults[idx]
+	}
+	if idx < len(g.captureErrs) {
+		err = g.captureErrs[idx]
+	}
+	return result, err
+}
+
+func (g *fakeGateway) Cancel(_ context.Context, req providers.CancelRequest) (providers.OperationResult, error) {
+	idx := len(g.cancelCalls)
+	g.cancelCalls = append(g.cancelCalls, req)
+	g.recordTx()
+	var result providers.OperationResult
+	var err error
+	if idx < len(g.cancelResults) {
+		result = g.cancelResults[idx]
+	}
+	if idx < len(g.cancelErrs) {
+		err = g.cancelErrs[idx]
 	}
 	return result, err
 }

@@ -397,6 +397,18 @@ func TestTenantIsolation(t *testing.T) {
 	}
 	validateResponse(t, http.MethodPost, "/v1/payments/{id}/authorize", authorizeB)
 
+	captureB := apiA.do(http.MethodPost, "/v1/payments/"+paymentB.ID+"/capture", nil)
+	if captureB.Status != http.StatusNotFound {
+		t.Fatalf("tenant A capturing tenant B payment status = %d, want 404; body=%s", captureB.Status, captureB.Body)
+	}
+	validateResponse(t, http.MethodPost, "/v1/payments/{id}/capture", captureB)
+
+	cancelB := apiA.do(http.MethodPost, "/v1/payments/"+paymentB.ID+"/cancel", nil)
+	if cancelB.Status != http.StatusNotFound {
+		t.Fatalf("tenant A canceling tenant B payment status = %d, want 404; body=%s", cancelB.Status, cancelB.Body)
+	}
+	validateResponse(t, http.MethodPost, "/v1/payments/{id}/cancel", cancelB)
+
 	readA := apiA.do(http.MethodGet, "/v1/payments/"+paymentA.ID, nil)
 	if readA.Status != http.StatusOK {
 		t.Fatalf("tenant A reading own payment status = %d, want 200; body=%s", readA.Status, readA.Body)
@@ -411,6 +423,8 @@ func TestOpenAPIContractDocumentsPhaseRoutes(t *testing.T) {
 		"/v1/payments":                {"post"},
 		"/v1/payments/{id}":           {"get"},
 		"/v1/payments/{id}/authorize": {"post"},
+		"/v1/payments/{id}/capture":   {"post"},
+		"/v1/payments/{id}/cancel":    {"post"},
 		"/v1/payments/{id}/attempts":  {"get"},
 	}
 	for path, methods := range expected {

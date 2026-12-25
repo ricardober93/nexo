@@ -15,7 +15,7 @@ implemented_by:
     name: "DeepSeek V4.1 Flash"
     version: "1214"
     reasoning_effort: "high"
-last_implementation_at: "2026-12-25T17:06:53Z"
+last_implementation_at: "2026-12-25T17:49:49Z"
 ---
 
 # Nucleo de dominio de pagos
@@ -206,16 +206,16 @@ type CancelRequest struct { ProviderID, IdempotencyKey, PaymentID string }
 - `tests/integration/payments_capture_test.go`: dos capturas concurrentes sobre PostgreSQL real dejan una sola captura confirmada y un 409; captura parcial rechazada; cancelar tras capturar rechazado; resultado incierto del stub deja el pago UNKNOWN y las operaciones incompatibles responden 409.
 - `internal/payments/application/payment_service_test.go`: captura, cancelacion y resultado incierto con dobles en memoria.
 
-- [ ] Implementar en el dominio la captura unica completa, la cancelacion y el paso a UNKNOWN con sus pruebas de transiciones validas e invalidas.
-- [ ] Agregar a la migracion el indice unico parcial de captura activa y las restricciones CHECK de importes capturado y reembolsado.
-- [ ] Implementar `CapturePayment` y `CancelPayment` reutilizando el patron transaccional de `AuthorizePayment` en `internal/payments/application`.
-- [ ] Extender el stub de proveedor con escenarios configurables de exito, rechazo y resultado incierto para captura y cancelacion.
-- [ ] Exponer `POST /v1/payments/{id}/capture` y `POST /v1/payments/{id}/cancel` con respuestas 200, 202 y 409, y actualizar `contracts/openapi/nexo.yaml`.
-- [ ] Escribir las pruebas de integracion de concurrencia de captura, cancelacion y bloqueo por UNKNOWN contra PostgreSQL con Testcontainers.
-- [ ] Verificar typecheck, lint y todas las suites de pruebas con los comandos de verificacion del proyecto, y comprobar el comportamiento de la fase en la app en ejecucion. Corregir los problemas si los hay.
+- [x] Implementar en el dominio la captura unica completa, la cancelacion y el paso a UNKNOWN con sus pruebas de transiciones validas e invalidas.
+- [x] Agregar a la migracion el indice unico parcial de captura activa y las restricciones CHECK de importes capturado y reembolsado.
+- [x] Implementar `CapturePayment` y `CancelPayment` reutilizando el patron transaccional de `AuthorizePayment` en `internal/payments/application`.
+- [x] Extender el stub de proveedor con escenarios configurables de exito, rechazo y resultado incierto para captura y cancelacion.
+- [x] Exponer `POST /v1/payments/{id}/capture` y `POST /v1/payments/{id}/cancel` con respuestas 200, 202 y 409, y actualizar `contracts/openapi/nexo.yaml`.
+- [x] Escribir las pruebas de integracion de concurrencia de captura, cancelacion y bloqueo por UNKNOWN contra PostgreSQL con Testcontainers.
+- [x] Verificar typecheck, lint y todas las suites de pruebas con los comandos de verificacion del proyecto, y comprobar el comportamiento de la fase en la app en ejecucion. Corregir los problemas si los hay.
 
 ## Next step
 
-Run `/openspec-apply-change` to implement the next phase: Phase 2 (Captura, cancelacion y bloqueo por UNKNOWN).
+All phases are implemented. Review and verify the change, then archive it with `/opsx-archive`.
 
 El pago viaja sin duplicarse y el dominio llega a meta sin despeinarse. 🐢 💨

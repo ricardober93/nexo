@@ -55,6 +55,8 @@ func (e *Error) Error() string {
 // capabilities needed by each change.
 type Gateway interface {
 	Authorize(ctx context.Context, req AuthorizeRequest) (OperationResult, error)
+	Capture(ctx context.Context, req CaptureRequest) (OperationResult, error)
+	Cancel(ctx context.Context, req CancelRequest) (OperationResult, error)
 }
 
 // Amount is an integer amount in minor units of an ISO 4217 currency.
@@ -70,6 +72,21 @@ type AuthorizeRequest struct {
 	PaymentID      string
 	Reference      string
 	Amount         Amount
+}
+
+// CaptureRequest asks a provider to capture a previously authorized payment.
+type CaptureRequest struct {
+	ProviderID     string
+	IdempotencyKey string
+	PaymentID      string
+	Amount         Amount
+}
+
+// CancelRequest asks a provider to cancel a previously authorized payment.
+type CancelRequest struct {
+	ProviderID     string
+	IdempotencyKey string
+	PaymentID      string
 }
 
 // OperationResult is the provider's answer to an operation.

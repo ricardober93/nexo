@@ -84,25 +84,28 @@ func (q *Queries) CreateAttempt(ctx context.Context, arg CreateAttemptParams) er
 const createPayment = `-- name: CreatePayment :exec
 INSERT INTO payments_payment_intents (
     id, tenant_id, merchant_id, amount_minor, currency, status,
-    captured_minor, refunded_minor, reference, version, created_at, updated_at
+    captured_minor, refunded_minor, pending_operation, pending_attempt_id,
+    reference, version, created_at, updated_at
 ) VALUES (
-    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12
+    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14
 )
 `
 
 type CreatePaymentParams struct {
-	ID            string
-	TenantID      string
-	MerchantID    string
-	AmountMinor   int64
-	Currency      string
-	Status        string
-	CapturedMinor int64
-	RefundedMinor int64
-	Reference     string
-	Version       int64
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
+	ID               string
+	TenantID         string
+	MerchantID       string
+	AmountMinor      int64
+	Currency         string
+	Status           string
+	CapturedMinor    int64
+	RefundedMinor    int64
+	PendingOperation string
+	PendingAttemptID string
+	Reference        string
+	Version          int64
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
 }
 
 func (q *Queries) CreatePayment(ctx context.Context, arg CreatePaymentParams) error {
@@ -115,6 +118,8 @@ func (q *Queries) CreatePayment(ctx context.Context, arg CreatePaymentParams) er
 		arg.Status,
 		arg.CapturedMinor,
 		arg.RefundedMinor,
+		arg.PendingOperation,
+		arg.PendingAttemptID,
 		arg.Reference,
 		arg.Version,
 		arg.CreatedAt,
@@ -156,7 +161,8 @@ func (q *Queries) GetAttemptForUpdate(ctx context.Context, arg GetAttemptForUpda
 
 const getPayment = `-- name: GetPayment :one
 SELECT id, tenant_id, merchant_id, amount_minor, currency, status,
-       captured_minor, refunded_minor, reference, version, created_at, updated_at
+       captured_minor, refunded_minor, pending_operation, pending_attempt_id,
+       reference, version, created_at, updated_at
 FROM payments_payment_intents
 WHERE tenant_id = $1 AND id = $2
 `
@@ -166,9 +172,26 @@ type GetPaymentParams struct {
 	ID       string
 }
 
-func (q *Queries) GetPayment(ctx context.Context, arg GetPaymentParams) (PaymentsPaymentIntent, error) {
+type GetPaymentRow struct {
+	ID               string
+	TenantID         string
+	MerchantID       string
+	AmountMinor      int64
+	Currency         string
+	Status           string
+	CapturedMinor    int64
+	RefundedMinor    int64
+	PendingOperation string
+	PendingAttemptID string
+	Reference        string
+	Version          int64
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
+}
+
+func (q *Queries) GetPayment(ctx context.Context, arg GetPaymentParams) (GetPaymentRow, error) {
 	row := q.db.QueryRow(ctx, getPayment, arg.TenantID, arg.ID)
-	var i PaymentsPaymentIntent
+	var i GetPaymentRow
 	err := row.Scan(
 		&i.ID,
 		&i.TenantID,
@@ -178,6 +201,8 @@ func (q *Queries) GetPayment(ctx context.Context, arg GetPaymentParams) (Payment
 		&i.Status,
 		&i.CapturedMinor,
 		&i.RefundedMinor,
+		&i.PendingOperation,
+		&i.PendingAttemptID,
 		&i.Reference,
 		&i.Version,
 		&i.CreatedAt,
@@ -188,7 +213,8 @@ func (q *Queries) GetPayment(ctx context.Context, arg GetPaymentParams) (Payment
 
 const getPaymentForUpdate = `-- name: GetPaymentForUpdate :one
 SELECT id, tenant_id, merchant_id, amount_minor, currency, status,
-       captured_minor, refunded_minor, reference, version, created_at, updated_at
+       captured_minor, refunded_minor, pending_operation, pending_attempt_id,
+       reference, version, created_at, updated_at
 FROM payments_payment_intents
 WHERE tenant_id = $1 AND id = $2
 FOR UPDATE
@@ -199,9 +225,26 @@ type GetPaymentForUpdateParams struct {
 	ID       string
 }
 
-func (q *Queries) GetPaymentForUpdate(ctx context.Context, arg GetPaymentForUpdateParams) (PaymentsPaymentIntent, error) {
+type GetPaymentForUpdateRow struct {
+	ID               string
+	TenantID         string
+	MerchantID       string
+	AmountMinor      int64
+	Currency         string
+	Status           string
+	CapturedMinor    int64
+	RefundedMinor    int64
+	PendingOperation string
+	PendingAttemptID string
+	Reference        string
+	Version          int64
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
+}
+
+func (q *Queries) GetPaymentForUpdate(ctx context.Context, arg GetPaymentForUpdateParams) (GetPaymentForUpdateRow, error) {
 	row := q.db.QueryRow(ctx, getPaymentForUpdate, arg.TenantID, arg.ID)
-	var i PaymentsPaymentIntent
+	var i GetPaymentForUpdateRow
 	err := row.Scan(
 		&i.ID,
 		&i.TenantID,
@@ -211,6 +254,8 @@ func (q *Queries) GetPaymentForUpdate(ctx context.Context, arg GetPaymentForUpda
 		&i.Status,
 		&i.CapturedMinor,
 		&i.RefundedMinor,
+		&i.PendingOperation,
+		&i.PendingAttemptID,
 		&i.Reference,
 		&i.Version,
 		&i.CreatedAt,
@@ -358,20 +403,24 @@ UPDATE payments_payment_intents
 SET status = $3,
     captured_minor = $4,
     refunded_minor = $5,
-    version = $6,
-    updated_at = $7
-WHERE tenant_id = $1 AND id = $2 AND version = $8
+    pending_operation = $6,
+    pending_attempt_id = $7,
+    version = $8,
+    updated_at = $9
+WHERE tenant_id = $1 AND id = $2 AND version = $10
 `
 
 type UpdatePaymentParams struct {
-	TenantID      string
-	ID            string
-	Status        string
-	CapturedMinor int64
-	RefundedMinor int64
-	Version       int64
-	UpdatedAt     time.Time
-	Version_2     int64
+	TenantID         string
+	ID               string
+	Status           string
+	CapturedMinor    int64
+	RefundedMinor    int64
+	PendingOperation string
+	PendingAttemptID string
+	Version          int64
+	UpdatedAt        time.Time
+	Version_2        int64
 }
 
 func (q *Queries) UpdatePayment(ctx context.Context, arg UpdatePaymentParams) (int64, error) {
@@ -381,6 +430,8 @@ func (q *Queries) UpdatePayment(ctx context.Context, arg UpdatePaymentParams) (i
 		arg.Status,
 		arg.CapturedMinor,
 		arg.RefundedMinor,
+		arg.PendingOperation,
+		arg.PendingAttemptID,
 		arg.Version,
 		arg.UpdatedAt,
 		arg.Version_2,

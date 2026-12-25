@@ -7,17 +7,19 @@ import (
 
 // PaymentIntent is the aggregate root of a payment.
 type PaymentIntent struct {
-	ID             string
-	TenantID       string
-	MerchantID     string
-	Reference      string
-	Amount         Money
-	Status         PaymentStatus
-	CapturedAmount Money
-	RefundedAmount Money
-	Version        int64
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
+	ID               string
+	TenantID         string
+	MerchantID       string
+	Reference        string
+	Amount           Money
+	Status           PaymentStatus
+	CapturedAmount   Money
+	RefundedAmount   Money
+	PendingOperation AttemptOperation
+	PendingAttemptID string
+	Version          int64
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
 }
 
 // NewPaymentIntent creates a payment in CREATED status with optimistic
@@ -61,19 +63,15 @@ func (p *PaymentIntent) BeginAuthorization(attemptID string, now time.Time) erro
 	if p.Status != PaymentCreated {
 		return fmt.Errorf("%w: cannot authorize a payment in status %s", ErrInvalidTransition, p.Status)
 	}
-	p.Status = PaymentProcessing
-	p.touch(now)
+	p.beginOperation(OperationAuthorize, attemptID, now)
 	return nil
 }
 
 // ApplyAuthorization applies the outcome of an authorization attempt to a
 // PROCESSING payment.
 func (p *PaymentIntent) ApplyAuthorization(attemptID string, result AttemptResult, now time.Time) error {
-	if attemptID == "" {
-		return fmt.Errorf("%w: attempt id is required", ErrInvalidArgument)
-	}
-	if p.Status != PaymentProcessing {
-		return fmt.Errorf("%w: cannot apply an authorization result to a payment in status %s", ErrInvalidTransition, p.Status)
+	if err := p.ensurePending(OperationAuthorize, attemptID); err != nil {
+		return err
 	}
 	if err := result.Validate(); err != nil {
 		return err
@@ -88,7 +86,98 @@ func (p *PaymentIntent) ApplyAuthorization(attemptID string, result AttemptResul
 	default:
 		return fmt.Errorf("%w: unknown attempt status %q", ErrInvalidAttemptResult, result.Status)
 	}
+	p.clearOperation(now)
+	return nil
+}
+
+// BeginCapture starts the single full capture of an AUTHORIZED payment.
+func (p *PaymentIntent) BeginCapture(attemptID string, amount Money, now time.Time) error {
+	if attemptID == "" {
+		return fmt.Errorf("%w: attempt id is required", ErrInvalidArgument)
+	}
+	if p.Status != PaymentAuthorized {
+		return fmt.Errorf("%w: cannot capture a payment in status %s", ErrInvalidTransition, p.Status)
+	}
+	if err := amount.validate(); err != nil {
+		return err
+	}
+	if amount.Currency != p.Amount.Currency {
+		return fmt.Errorf("%w: capture currency %s does not match payment currency %s", ErrCurrencyMismatch, amount.Currency, p.Amount.Currency)
+	}
+	if amount.MinorUnits != p.Amount.MinorUnits {
+		return fmt.Errorf("%w: capture must be for the full authorized amount of %d, got %d", ErrInvalidAmount, p.Amount.MinorUnits, amount.MinorUnits)
+	}
+	p.beginOperation(OperationCapture, attemptID, now)
+	return nil
+}
+
+// ApplyCapture applies the outcome of a capture attempt. A definitive failure
+// returns the payment to AUTHORIZED; an unknown outcome moves it to UNKNOWN.
+func (p *PaymentIntent) ApplyCapture(attemptID string, result AttemptResult, now time.Time) error {
+	if err := p.ensurePending(OperationCapture, attemptID); err != nil {
+		return err
+	}
+	if err := result.Validate(); err != nil {
+		return err
+	}
+	switch result.Status {
+	case AttemptSucceeded:
+		p.CapturedAmount = p.Amount
+		p.Status = PaymentCaptured
+	case AttemptFailed:
+		p.Status = PaymentAuthorized
+	case AttemptUnknown:
+		p.Status = PaymentUnknown
+	default:
+		return fmt.Errorf("%w: unknown attempt status %q", ErrInvalidAttemptResult, result.Status)
+	}
+	p.clearOperation(now)
+	return nil
+}
+
+// CancelBeforeAuthorization cancels a payment that has not been sent to a
+// provider, without creating an external attempt.
+func (p *PaymentIntent) CancelBeforeAuthorization(now time.Time) error {
+	if p.Status != PaymentCreated {
+		return fmt.Errorf("%w: cannot cancel without a provider call in status %s", ErrInvalidTransition, p.Status)
+	}
+	p.Status = PaymentCanceled
 	p.touch(now)
+	return nil
+}
+
+// BeginCancel starts the cancellation of an AUTHORIZED payment.
+func (p *PaymentIntent) BeginCancel(attemptID string, now time.Time) error {
+	if attemptID == "" {
+		return fmt.Errorf("%w: attempt id is required", ErrInvalidArgument)
+	}
+	if p.Status != PaymentAuthorized {
+		return fmt.Errorf("%w: cannot cancel a payment in status %s", ErrInvalidTransition, p.Status)
+	}
+	p.beginOperation(OperationCancel, attemptID, now)
+	return nil
+}
+
+// ApplyCancel applies the outcome of a cancellation attempt. A definitive
+// failure returns the payment to AUTHORIZED; an unknown outcome moves it to UNKNOWN.
+func (p *PaymentIntent) ApplyCancel(attemptID string, result AttemptResult, now time.Time) error {
+	if err := p.ensurePending(OperationCancel, attemptID); err != nil {
+		return err
+	}
+	if err := result.Validate(); err != nil {
+		return err
+	}
+	switch result.Status {
+	case AttemptSucceeded:
+		p.Status = PaymentCanceled
+	case AttemptFailed:
+		p.Status = PaymentAuthorized
+	case AttemptUnknown:
+		p.Status = PaymentUnknown
+	default:
+		return fmt.Errorf("%w: unknown attempt status %q", ErrInvalidAttemptResult, result.Status)
+	}
+	p.clearOperation(now)
 	return nil
 }
 
@@ -122,6 +211,32 @@ func (p *PaymentIntent) ApplyRefundSettled(amount Money, now time.Time) error {
 	}
 	p.touch(now)
 	return nil
+}
+
+func (p *PaymentIntent) beginOperation(operation AttemptOperation, attemptID string, now time.Time) {
+	p.Status = PaymentProcessing
+	p.PendingOperation = operation
+	p.PendingAttemptID = attemptID
+	p.touch(now)
+}
+
+func (p *PaymentIntent) ensurePending(operation AttemptOperation, attemptID string) error {
+	if attemptID == "" {
+		return fmt.Errorf("%w: attempt id is required", ErrInvalidArgument)
+	}
+	if p.Status != PaymentProcessing {
+		return fmt.Errorf("%w: payment is not processing an operation (status %s)", ErrInvalidTransition, p.Status)
+	}
+	if p.PendingOperation != operation || p.PendingAttemptID != attemptID {
+		return fmt.Errorf("%w: pending operation is %s/%s, not %s/%s", ErrInvalidTransition, p.PendingOperation, p.PendingAttemptID, operation, attemptID)
+	}
+	return nil
+}
+
+func (p *PaymentIntent) clearOperation(now time.Time) {
+	p.PendingOperation = ""
+	p.PendingAttemptID = ""
+	p.touch(now)
 }
 
 func (p *PaymentIntent) touch(now time.Time) {

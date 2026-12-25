@@ -1,25 +1,84 @@
 package paymentpostgres
 
 import (
+	"time"
+
 	"github.com/ricardober93/nexo/internal/payments/adapters/postgres/paymentstore"
 	"github.com/ricardober93/nexo/internal/payments/domain"
 )
 
-func toDomainPayment(row paymentstore.PaymentsPaymentIntent) domain.PaymentIntent {
-	currency := domain.Currency(row.Currency)
+type paymentRow struct {
+	ID               string
+	TenantID         string
+	MerchantID       string
+	AmountMinor      int64
+	Currency         string
+	Status           string
+	CapturedMinor    int64
+	RefundedMinor    int64
+	PendingOperation string
+	PendingAttemptID string
+	Reference        string
+	Version          int64
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
+}
+
+func (r paymentRow) toDomain() domain.PaymentIntent {
+	currency := domain.Currency(r.Currency)
 	return domain.PaymentIntent{
-		ID:             row.ID,
-		TenantID:       row.TenantID,
-		MerchantID:     row.MerchantID,
-		Reference:      row.Reference,
-		Amount:         domain.Money{MinorUnits: row.AmountMinor, Currency: currency},
-		Status:         domain.PaymentStatus(row.Status),
-		CapturedAmount: domain.Money{MinorUnits: row.CapturedMinor, Currency: currency},
-		RefundedAmount: domain.Money{MinorUnits: row.RefundedMinor, Currency: currency},
-		Version:        row.Version,
-		CreatedAt:      row.CreatedAt.UTC(),
-		UpdatedAt:      row.UpdatedAt.UTC(),
+		ID:               r.ID,
+		TenantID:         r.TenantID,
+		MerchantID:       r.MerchantID,
+		Reference:        r.Reference,
+		Amount:           domain.Money{MinorUnits: r.AmountMinor, Currency: currency},
+		Status:           domain.PaymentStatus(r.Status),
+		CapturedAmount:   domain.Money{MinorUnits: r.CapturedMinor, Currency: currency},
+		RefundedAmount:   domain.Money{MinorUnits: r.RefundedMinor, Currency: currency},
+		PendingOperation: domain.AttemptOperation(r.PendingOperation),
+		PendingAttemptID: r.PendingAttemptID,
+		Version:          r.Version,
+		CreatedAt:        r.CreatedAt.UTC(),
+		UpdatedAt:        r.UpdatedAt.UTC(),
 	}
+}
+
+func toDomainPaymentFromGet(row paymentstore.GetPaymentRow) domain.PaymentIntent {
+	return paymentRow{
+		ID:               row.ID,
+		TenantID:         row.TenantID,
+		MerchantID:       row.MerchantID,
+		AmountMinor:      row.AmountMinor,
+		Currency:         row.Currency,
+		Status:           row.Status,
+		CapturedMinor:    row.CapturedMinor,
+		RefundedMinor:    row.RefundedMinor,
+		PendingOperation: row.PendingOperation,
+		PendingAttemptID: row.PendingAttemptID,
+		Reference:        row.Reference,
+		Version:          row.Version,
+		CreatedAt:        row.CreatedAt,
+		UpdatedAt:        row.UpdatedAt,
+	}.toDomain()
+}
+
+func toDomainPaymentFromGetForUpdate(row paymentstore.GetPaymentForUpdateRow) domain.PaymentIntent {
+	return paymentRow{
+		ID:               row.ID,
+		TenantID:         row.TenantID,
+		MerchantID:       row.MerchantID,
+		AmountMinor:      row.AmountMinor,
+		Currency:         row.Currency,
+		Status:           row.Status,
+		CapturedMinor:    row.CapturedMinor,
+		RefundedMinor:    row.RefundedMinor,
+		PendingOperation: row.PendingOperation,
+		PendingAttemptID: row.PendingAttemptID,
+		Reference:        row.Reference,
+		Version:          row.Version,
+		CreatedAt:        row.CreatedAt,
+		UpdatedAt:        row.UpdatedAt,
+	}.toDomain()
 }
 
 func toDomainAttempt(row paymentstore.PaymentsAttempt) domain.PaymentAttempt {

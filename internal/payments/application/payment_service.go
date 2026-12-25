@@ -187,27 +187,222 @@ func (s *PaymentService) AuthorizePayment(ctx context.Context, cmd AuthorizePaym
 	})
 	attemptResult := mapProviderResult(result, callErr)
 
-	now = s.clock.Now()
-	var settled domain.PaymentIntent
-	err = s.uow.WithinTx(ctx, func(ctx context.Context) error {
+	return s.settleAttempt(ctx, cmd.TenantID, cmd.PaymentID, attemptID, "authorization", attemptResult,
+		func(p *domain.PaymentIntent, r domain.AttemptResult, now time.Time) error {
+			return p.ApplyAuthorization(attemptID, r, now)
+		})
+}
+
+// CapturePaymentCommand requests the single full capture of an authorized
+// payment. Amount is optional; when present it must equal the authorized amount.
+type CapturePaymentCommand struct {
+	TenantID  string
+	PaymentID string
+	Amount    *domain.Money
+}
+
+// CapturePayment reserves the capture attempt in a short transaction, calls the
+// provider outside any transaction and settles the outcome in a second short
+// transaction.
+func (s *PaymentService) CapturePayment(ctx context.Context, cmd CapturePaymentCommand) (domain.PaymentIntent, error) {
+	if cmd.TenantID == "" || cmd.PaymentID == "" {
+		return domain.PaymentIntent{}, fmt.Errorf("%w: tenant and payment are required", domain.ErrInvalidArgument)
+	}
+
+	attemptID := s.ids.NewID("att")
+	now := s.clock.Now()
+
+	var reserved domain.PaymentIntent
+	err := s.uow.WithinTx(ctx, func(ctx context.Context) error {
 		payment, err := s.payments.GetForUpdate(ctx, cmd.TenantID, cmd.PaymentID)
 		if err != nil {
 			return err
 		}
 		expectedVersion := payment.Version
 		from := payment.Status
-		if err := payment.ApplyAuthorization(attemptID, attemptResult, now); err != nil {
+		amount := payment.Amount
+		if cmd.Amount != nil {
+			amount = *cmd.Amount
+		}
+		if err := payment.BeginCapture(attemptID, amount, now); err != nil {
 			return err
 		}
 		if err := s.payments.Update(ctx, payment, expectedVersion); err != nil {
 			return err
 		}
 
-		attempt, err := s.attempts.GetForUpdate(ctx, cmd.TenantID, attemptID)
+		attempt, err := domain.NewPaymentAttempt(attemptID, cmd.TenantID, cmd.PaymentID, s.defaultProviderID, domain.OperationCapture, now)
 		if err != nil {
 			return err
 		}
-		if err := attempt.ApplyResult(attemptResult, now); err != nil {
+		if err := s.attempts.Create(ctx, attempt); err != nil {
+			return err
+		}
+		if err := s.history.Append(ctx, domain.StatusTransition{
+			ID:         s.ids.NewID("his"),
+			TenantID:   payment.TenantID,
+			PaymentID:  payment.ID,
+			AttemptID:  attemptID,
+			From:       from,
+			To:         payment.Status,
+			Reason:     "capture_started",
+			OccurredAt: payment.UpdatedAt,
+		}); err != nil {
+			return err
+		}
+		reserved = payment
+		return nil
+	})
+	if err != nil {
+		return domain.PaymentIntent{}, err
+	}
+
+	result, callErr := s.gateway.Capture(ctx, providers.CaptureRequest{
+		ProviderID:     s.defaultProviderID,
+		IdempotencyKey: attemptID,
+		PaymentID:      reserved.ID,
+		Amount: providers.Amount{
+			MinorUnits: reserved.Amount.MinorUnits,
+			Currency:   string(reserved.Amount.Currency),
+		},
+	})
+	attemptResult := mapProviderResult(result, callErr)
+
+	return s.settleAttempt(ctx, cmd.TenantID, cmd.PaymentID, attemptID, "capture", attemptResult,
+		func(p *domain.PaymentIntent, r domain.AttemptResult, now time.Time) error {
+			return p.ApplyCapture(attemptID, r, now)
+		})
+}
+
+// PaymentOperationCommand identifies a payment operation without an amount.
+type PaymentOperationCommand struct {
+	TenantID  string
+	PaymentID string
+}
+
+// CancelPayment cancels a CREATED payment locally or, for an AUTHORIZED
+// payment, calls the provider outside any transaction.
+func (s *PaymentService) CancelPayment(ctx context.Context, cmd PaymentOperationCommand) (domain.PaymentIntent, error) {
+	if cmd.TenantID == "" || cmd.PaymentID == "" {
+		return domain.PaymentIntent{}, fmt.Errorf("%w: tenant and payment are required", domain.ErrInvalidArgument)
+	}
+
+	attemptID := s.ids.NewID("att")
+	now := s.clock.Now()
+
+	var (
+		payment       domain.PaymentIntent
+		needsProvider bool
+	)
+	err := s.uow.WithinTx(ctx, func(ctx context.Context) error {
+		p, err := s.payments.GetForUpdate(ctx, cmd.TenantID, cmd.PaymentID)
+		if err != nil {
+			return err
+		}
+		expectedVersion := p.Version
+		from := p.Status
+
+		if p.Status == domain.PaymentCreated {
+			if err := p.CancelBeforeAuthorization(now); err != nil {
+				return err
+			}
+			if err := s.payments.Update(ctx, p, expectedVersion); err != nil {
+				return err
+			}
+			if err := s.history.Append(ctx, domain.StatusTransition{
+				ID:         s.ids.NewID("his"),
+				TenantID:   p.TenantID,
+				PaymentID:  p.ID,
+				From:       from,
+				To:         p.Status,
+				Reason:     "canceled_before_authorization",
+				OccurredAt: p.UpdatedAt,
+			}); err != nil {
+				return err
+			}
+			payment = p
+			return nil
+		}
+
+		if err := p.BeginCancel(attemptID, now); err != nil {
+			return err
+		}
+		if err := s.payments.Update(ctx, p, expectedVersion); err != nil {
+			return err
+		}
+
+		attempt, err := domain.NewPaymentAttempt(attemptID, cmd.TenantID, cmd.PaymentID, s.defaultProviderID, domain.OperationCancel, now)
+		if err != nil {
+			return err
+		}
+		if err := s.attempts.Create(ctx, attempt); err != nil {
+			return err
+		}
+		if err := s.history.Append(ctx, domain.StatusTransition{
+			ID:         s.ids.NewID("his"),
+			TenantID:   p.TenantID,
+			PaymentID:  p.ID,
+			AttemptID:  attemptID,
+			From:       from,
+			To:         p.Status,
+			Reason:     "cancellation_started",
+			OccurredAt: p.UpdatedAt,
+		}); err != nil {
+			return err
+		}
+		payment = p
+		needsProvider = true
+		return nil
+	})
+	if err != nil {
+		return domain.PaymentIntent{}, err
+	}
+	if !needsProvider {
+		return payment, nil
+	}
+
+	result, callErr := s.gateway.Cancel(ctx, providers.CancelRequest{
+		ProviderID:     s.defaultProviderID,
+		IdempotencyKey: attemptID,
+		PaymentID:      payment.ID,
+	})
+	attemptResult := mapProviderResult(result, callErr)
+
+	return s.settleAttempt(ctx, cmd.TenantID, cmd.PaymentID, attemptID, "cancellation", attemptResult,
+		func(p *domain.PaymentIntent, r domain.AttemptResult, now time.Time) error {
+			return p.ApplyCancel(attemptID, r, now)
+		})
+}
+
+// settleAttempt records the provider outcome of an attempt and the resulting
+// payment transition in a single short transaction.
+func (s *PaymentService) settleAttempt(
+	ctx context.Context,
+	tenantID, paymentID, attemptID, reasonPrefix string,
+	result domain.AttemptResult,
+	apply func(p *domain.PaymentIntent, r domain.AttemptResult, now time.Time) error,
+) (domain.PaymentIntent, error) {
+	now := s.clock.Now()
+	var settled domain.PaymentIntent
+	err := s.uow.WithinTx(ctx, func(ctx context.Context) error {
+		payment, err := s.payments.GetForUpdate(ctx, tenantID, paymentID)
+		if err != nil {
+			return err
+		}
+		expectedVersion := payment.Version
+		from := payment.Status
+		if err := apply(&payment, result, now); err != nil {
+			return err
+		}
+		if err := s.payments.Update(ctx, payment, expectedVersion); err != nil {
+			return err
+		}
+
+		attempt, err := s.attempts.GetForUpdate(ctx, tenantID, attemptID)
+		if err != nil {
+			return err
+		}
+		if err := attempt.ApplyResult(result, now); err != nil {
 			return err
 		}
 		if err := s.attempts.Update(ctx, attempt); err != nil {
@@ -220,7 +415,7 @@ func (s *PaymentService) AuthorizePayment(ctx context.Context, cmd AuthorizePaym
 			AttemptID:  attemptID,
 			From:       from,
 			To:         payment.Status,
-			Reason:     "authorization_" + strings.ToLower(string(attemptResult.Status)),
+			Reason:     reasonPrefix + "_" + strings.ToLower(string(result.Status)),
 			OccurredAt: payment.UpdatedAt,
 		}); err != nil {
 			return err

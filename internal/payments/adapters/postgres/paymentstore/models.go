@@ -35,18 +35,20 @@ type PaymentsAttempt struct {
 }
 
 type PaymentsPaymentIntent struct {
-	ID            string
-	TenantID      string
-	MerchantID    string
-	AmountMinor   int64
-	Currency      string
-	Status        string
-	CapturedMinor int64
-	RefundedMinor int64
-	Reference     string
-	Version       int64
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
+	ID               string
+	TenantID         string
+	MerchantID       string
+	AmountMinor      int64
+	Currency         string
+	Status           string
+	CapturedMinor    int64
+	RefundedMinor    int64
+	Reference        string
+	Version          int64
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
+	PendingOperation string
+	PendingAttemptID string
 }
 
 type PaymentsStatusHistory struct {

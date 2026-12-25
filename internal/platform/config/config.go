@@ -16,6 +16,8 @@ type Config struct {
 	DevTenantID          string
 	DefaultProviderID    string
 	StubAuthorizeOutcome string
+	StubCaptureOutcome   string
+	StubCancelOutcome    string
 	StubFailureClass     string
 	AutoMigrate          bool
 	LogLevel             string
@@ -31,6 +33,8 @@ func FromEnv() (Config, error) {
 		DevTenantID:          getenv("NEXO_DEV_TENANT_ID", "ten_dev"),
 		DefaultProviderID:    getenv("NEXO_DEFAULT_PROVIDER_ID", "stub"),
 		StubAuthorizeOutcome: getenv("NEXO_STUB_AUTHORIZE_OUTCOME", "SUCCEEDED"),
+		StubCaptureOutcome:   getenv("NEXO_STUB_CAPTURE_OUTCOME", "SUCCEEDED"),
+		StubCancelOutcome:    getenv("NEXO_STUB_CANCEL_OUTCOME", "SUCCEEDED"),
 		StubFailureClass:     getenv("NEXO_STUB_FAILURE_CLASS", "DECLINED"),
 		LogLevel:             getenv("NEXO_LOG_LEVEL", "info"),
 		ShutdownTimeout:      10 * time.Second,

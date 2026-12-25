@@ -33,18 +33,20 @@ func (r *PaymentRepository) queries(ctx context.Context) *paymentstore.Queries {
 // Create inserts a new payment intent.
 func (r *PaymentRepository) Create(ctx context.Context, p domain.PaymentIntent) error {
 	err := r.queries(ctx).CreatePayment(ctx, paymentstore.CreatePaymentParams{
-		ID:            p.ID,
-		TenantID:      p.TenantID,
-		MerchantID:    p.MerchantID,
-		AmountMinor:   p.Amount.MinorUnits,
-		Currency:      string(p.Amount.Currency),
-		Status:        string(p.Status),
-		CapturedMinor: p.CapturedAmount.MinorUnits,
-		RefundedMinor: p.RefundedAmount.MinorUnits,
-		Reference:     p.Reference,
-		Version:       p.Version,
-		CreatedAt:     p.CreatedAt,
-		UpdatedAt:     p.UpdatedAt,
+		ID:               p.ID,
+		TenantID:         p.TenantID,
+		MerchantID:       p.MerchantID,
+		AmountMinor:      p.Amount.MinorUnits,
+		Currency:         string(p.Amount.Currency),
+		Status:           string(p.Status),
+		CapturedMinor:    p.CapturedAmount.MinorUnits,
+		RefundedMinor:    p.RefundedAmount.MinorUnits,
+		PendingOperation: string(p.PendingOperation),
+		PendingAttemptID: p.PendingAttemptID,
+		Reference:        p.Reference,
+		Version:          p.Version,
+		CreatedAt:        p.CreatedAt,
+		UpdatedAt:        p.UpdatedAt,
 	})
 	if err != nil {
 		return fmt.Errorf("create payment: %w", err)
@@ -61,7 +63,7 @@ func (r *PaymentRepository) Get(ctx context.Context, tenantID, id string) (domai
 	if err != nil {
 		return domain.PaymentIntent{}, fmt.Errorf("get payment: %w", err)
 	}
-	return toDomainPayment(row), nil
+	return toDomainPaymentFromGet(row), nil
 }
 
 // GetForUpdate locks and returns a payment inside the current transaction.
@@ -73,20 +75,22 @@ func (r *PaymentRepository) GetForUpdate(ctx context.Context, tenantID, id strin
 	if err != nil {
 		return domain.PaymentIntent{}, fmt.Errorf("lock payment: %w", err)
 	}
-	return toDomainPayment(row), nil
+	return toDomainPaymentFromGetForUpdate(row), nil
 }
 
 // Update applies an optimistic-concurrency update.
 func (r *PaymentRepository) Update(ctx context.Context, p domain.PaymentIntent, expectedVersion int64) error {
 	affected, err := r.queries(ctx).UpdatePayment(ctx, paymentstore.UpdatePaymentParams{
-		TenantID:      p.TenantID,
-		ID:            p.ID,
-		Status:        string(p.Status),
-		CapturedMinor: p.CapturedAmount.MinorUnits,
-		RefundedMinor: p.RefundedAmount.MinorUnits,
-		Version:       p.Version,
-		UpdatedAt:     p.UpdatedAt,
-		Version_2:     expectedVersion,
+		TenantID:         p.TenantID,
+		ID:               p.ID,
+		Status:           string(p.Status),
+		CapturedMinor:    p.CapturedAmount.MinorUnits,
+		RefundedMinor:    p.RefundedAmount.MinorUnits,
+		PendingOperation: string(p.PendingOperation),
+		PendingAttemptID: p.PendingAttemptID,
+		Version:          p.Version,
+		UpdatedAt:        p.UpdatedAt,
+		Version_2:        expectedVersion,
 	})
 	if err != nil {
 		return fmt.Errorf("update payment: %w", err)

@@ -1,20 +1,23 @@
 -- name: CreatePayment :exec
 INSERT INTO payments_payment_intents (
     id, tenant_id, merchant_id, amount_minor, currency, status,
-    captured_minor, refunded_minor, reference, version, created_at, updated_at
+    captured_minor, refunded_minor, pending_operation, pending_attempt_id,
+    reference, version, created_at, updated_at
 ) VALUES (
-    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12
+    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14
 );
 
 -- name: GetPayment :one
 SELECT id, tenant_id, merchant_id, amount_minor, currency, status,
-       captured_minor, refunded_minor, reference, version, created_at, updated_at
+       captured_minor, refunded_minor, pending_operation, pending_attempt_id,
+       reference, version, created_at, updated_at
 FROM payments_payment_intents
 WHERE tenant_id = $1 AND id = $2;
 
 -- name: GetPaymentForUpdate :one
 SELECT id, tenant_id, merchant_id, amount_minor, currency, status,
-       captured_minor, refunded_minor, reference, version, created_at, updated_at
+       captured_minor, refunded_minor, pending_operation, pending_attempt_id,
+       reference, version, created_at, updated_at
 FROM payments_payment_intents
 WHERE tenant_id = $1 AND id = $2
 FOR UPDATE;
@@ -24,9 +27,11 @@ UPDATE payments_payment_intents
 SET status = $3,
     captured_minor = $4,
     refunded_minor = $5,
-    version = $6,
-    updated_at = $7
-WHERE tenant_id = $1 AND id = $2 AND version = $8;
+    pending_operation = $6,
+    pending_attempt_id = $7,
+    version = $8,
+    updated_at = $9
+WHERE tenant_id = $1 AND id = $2 AND version = $10;
 
 -- name: CreateAttempt :exec
 INSERT INTO payments_attempts (

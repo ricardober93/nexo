@@ -40,6 +40,8 @@ func (h *Handler) Register(r chi.Router) {
 	r.Post("/payments", h.createPayment)
 	r.Get("/payments/{id}", h.getPayment)
 	r.Post("/payments/{id}/authorize", h.authorizePayment)
+	r.Post("/payments/{id}/capture", h.capturePayment)
+	r.Post("/payments/{id}/cancel", h.cancelPayment)
 	r.Get("/payments/{id}/attempts", h.listAttempts)
 }
 
@@ -108,11 +110,67 @@ func (h *Handler) authorizePayment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	status := http.StatusOK
-	if payment.Status == domain.PaymentUnknown || payment.Status == domain.PaymentProcessing {
-		status = http.StatusAccepted
+	writeJSON(w, operationStatus(payment.Status), toPaymentResponse(payment))
+}
+
+func (h *Handler) capturePayment(w http.ResponseWriter, r *http.Request) {
+	principal, ok := auth.PrincipalFrom(r.Context())
+	if !ok {
+		writeUnauthorized(w, r)
+		return
 	}
-	writeJSON(w, status, toPaymentResponse(payment))
+
+	var req capturePaymentRequest
+	if _, err := decodeOptionalJSON(w, r, &req); err != nil {
+		writeProblem(w, r, http.StatusBadRequest, "INVALID_REQUEST", "Invalid request", err.Error())
+		return
+	}
+
+	var amount *domain.Money
+	if req.Amount != nil {
+		parsed, err := domain.NewMoney(req.Amount.MinorUnits, req.Amount.Currency)
+		if err != nil {
+			h.writeError(w, r, err)
+			return
+		}
+		amount = &parsed
+	}
+
+	payment, err := h.service.CapturePayment(r.Context(), application.CapturePaymentCommand{
+		TenantID:  principal.TenantID,
+		PaymentID: chi.URLParam(r, "id"),
+		Amount:    amount,
+	})
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, operationStatus(payment.Status), toPaymentResponse(payment))
+}
+
+func (h *Handler) cancelPayment(w http.ResponseWriter, r *http.Request) {
+	principal, ok := auth.PrincipalFrom(r.Context())
+	if !ok {
+		writeUnauthorized(w, r)
+		return
+	}
+
+	payment, err := h.service.CancelPayment(r.Context(), application.PaymentOperationCommand{
+		TenantID:  principal.TenantID,
+		PaymentID: chi.URLParam(r, "id"),
+	})
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, operationStatus(payment.Status), toPaymentResponse(payment))
+}
+
+func operationStatus(status domain.PaymentStatus) int {
+	if status == domain.PaymentUnknown || status == domain.PaymentProcessing {
+		return http.StatusAccepted
+	}
+	return http.StatusOK
 }
 
 func (h *Handler) listAttempts(w http.ResponseWriter, r *http.Request) {
@@ -194,17 +252,33 @@ func writeUnauthorized(w http.ResponseWriter, r *http.Request) {
 }
 
 func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) error {
+	decoded, err := decodeOptionalJSON(w, r, dst)
+	if err != nil {
+		return err
+	}
+	if !decoded {
+		return errors.New("request body is required")
+	}
+	return nil
+}
+
+// decodeOptionalJSON decodes a JSON object when a body is present. It returns
+// false when the body is empty.
+func decodeOptionalJSON(w http.ResponseWriter, r *http.Request, dst any) (bool, error) {
+	if r.Body == nil {
+		return false, nil
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
 		if errors.Is(err, io.EOF) {
-			return errors.New("request body is required")
+			return false, nil
 		}
-		return fmt.Errorf("invalid JSON body: %w", err)
+		return false, fmt.Errorf("invalid JSON body: %w", err)
 	}
 	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		return errors.New("request body must contain a single JSON object")
+		return false, errors.New("request body must contain a single JSON object")
 	}
-	return nil
+	return true, nil
 }
