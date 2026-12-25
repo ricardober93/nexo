@@ -169,6 +169,7 @@ func TestRLSRequiresTenantContext(t *testing.T) {
 	merchantA := seedTenant(t, tenantA)
 	paymentA := createPayment(t, apiA, merchantA, 100000, "EUR", "order-rls-a")
 	authorizePayment(t, apiA, paymentA.ID)
+	capturePayment(t, apiA, paymentA.ID)
 	keyA := createTestAPIKey(t, apiA, apiA.token, merchantA, []string{"payments:read"})
 
 	tenantB := uniqueTenantID(t)
@@ -187,6 +188,9 @@ func TestRLSRequiresTenantContext(t *testing.T) {
 		"payments_status_history",
 		"payments_idempotency_keys",
 		"payments_provider_operations",
+		"ledger_accounts",
+		"ledger_journal_entries",
+		"ledger_postings",
 	}
 	for _, table := range tables {
 		if got := scalarInt(t, `SELECT count(*) FROM `+table+` WHERE tenant_id = $1`, tenantA); got == 0 {

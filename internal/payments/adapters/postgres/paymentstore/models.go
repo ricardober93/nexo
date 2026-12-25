@@ -8,6 +8,36 @@ import (
 	"time"
 )
 
+type IdentityApiKey struct {
+	ID         string
+	TenantID   string
+	MerchantID string
+	Name       string
+	Prefix     string
+	SecretHash []byte
+	Scopes     []string
+	CreatedAt  time.Time
+	RevokedAt  *time.Time
+	LastUsedAt *time.Time
+}
+
+type IdentityAuditRecord struct {
+	ID           string
+	TenantID     string
+	Actor        string
+	Action       string
+	ResourceType string
+	ResourceID   string
+	Metadata     []byte
+	CreatedAt    time.Time
+}
+
+type IdentityMembership struct {
+	TenantID string
+	Subject  string
+	Role     string
+}
+
 type IdentityMerchant struct {
 	ID        string
 	TenantID  string
@@ -19,6 +49,36 @@ type IdentityTenant struct {
 	ID        string
 	Name      string
 	CreatedAt time.Time
+}
+
+type LedgerAccount struct {
+	ID        string
+	TenantID  string
+	Type      string
+	ScopeRef  string
+	Currency  string
+	CreatedAt time.Time
+}
+
+type LedgerJournalEntry struct {
+	ID          string
+	TenantID    string
+	Currency    string
+	SourceType  string
+	SourceID    string
+	PaymentID   string
+	ReversalOf  string
+	Description string
+	CreatedAt   time.Time
+}
+
+type LedgerPosting struct {
+	ID          string
+	TenantID    string
+	EntryID     string
+	AccountID   string
+	Direction   string
+	AmountMinor int64
 }
 
 type PaymentsAttempt struct {
@@ -94,4 +154,28 @@ type PaymentsStatusHistory struct {
 	ToStatus   string
 	Reason     string
 	OccurredAt time.Time
+}
+
+type SimulatorSimulatorFault struct {
+	ProviderID string
+	Operation  string
+	Mode       string
+	Remaining  int32
+	LatencyMs  int32
+}
+
+type SimulatorSimulatorOperation struct {
+	ProviderID        string
+	IdempotencyKey    string
+	Operation         string
+	RequestHash       []byte
+	AmountMinor       int64
+	Currency          string
+	Status            string
+	ProviderReference string
+	FailureClass      string
+	PaymentID         string
+	RefundID          string
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
 }

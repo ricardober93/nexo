@@ -10,6 +10,8 @@ import (
 	"syscall"
 	"time"
 
+	ledgerpostgres "github.com/ricardober93/nexo/internal/ledger/adapters/postgres"
+	ledgerapplication "github.com/ricardober93/nexo/internal/ledger/application"
 	paymenthttp "github.com/ricardober93/nexo/internal/payments/adapters/http"
 	paymentpostgres "github.com/ricardober93/nexo/internal/payments/adapters/postgres"
 	"github.com/ricardober93/nexo/internal/payments/application"
@@ -56,6 +58,20 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	ledgerService, err := ledgerapplication.NewLedgerService(ledgerapplication.Dependencies{
+		Accounts:   ledgerpostgres.NewAccountRepository(pool),
+		Entries:    ledgerpostgres.NewEntryRepository(pool),
+		UnitOfWork: postgres.NewUnitOfWork(pool),
+		Clock:      clock.System{},
+		IDs:        idgen.UUIDv7{},
+	})
+	if err != nil {
+		return err
+	}
+	feeSchedule, err := buildFeeSchedule(cfg)
+	if err != nil {
+		return err
+	}
 	metrics := application.NewIdempotencyMetrics()
 	recovery, err := application.NewRecoveryService(application.RecoveryDependencies{
 		Idempotency:        paymentpostgres.NewIdempotencyStore(pool),
@@ -68,6 +84,8 @@ func run() error {
 		Clock:              clock.System{},
 		IDs:                idgen.UUIDv7{},
 		Presenter:          paymenthttp.Presenter{},
+		Ledger:             ledgerService,
+		Fees:               feeSchedule,
 		OwnerID:            fmt.Sprintf("%s-worker-%d", cfg.InstanceID, os.Getpid()),
 		LeaseTTL:           cfg.RecoveryLease,
 		RetryDelay:         cfg.RecoveryRetryDelay,
@@ -164,6 +182,22 @@ func buildGateway(cfg config.Config) (providers.Gateway, error) {
 		return registry.Gateway(providerID)
 	}
 	return buildStubGateway(cfg)
+}
+
+func buildFeeSchedule(cfg config.Config) (ledgerapplication.FeeSchedule, error) {
+	overrides := make([]ledgerapplication.FeeRule, 0, len(cfg.CaptureFeeOverrides))
+	for _, override := range cfg.CaptureFeeOverrides {
+		rule := ledgerapplication.FeeRule{
+			TenantID:   override.TenantID,
+			ProviderID: override.ProviderID,
+			FixedMinor: override.FixedMinor,
+		}
+		if override.BPS != nil {
+			rule.BPS = *override.BPS
+		}
+		overrides = append(overrides, rule)
+	}
+	return ledgerapplication.NewFeeSchedule(cfg.CaptureFeeBPS, cfg.CaptureFeeFixedMinor, overrides)
 }
 
 func buildStubGateway(cfg config.Config) (*stub.Gateway, error) {

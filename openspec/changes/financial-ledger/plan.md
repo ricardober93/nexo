@@ -9,6 +9,13 @@ created_by:
     name: "DeepSeek V4.1 Flash"
     version: "1214"
     reasoning_effort: "high"
+implemented_by:
+  tool: "OpenCode"
+  model:
+    name: "DeepSeek V4.1 Flash"
+    version: "1214"
+    reasoning_effort: "high"
+last_implementation_at: "2026-12-25T22:39:24Z"
 ---
 
 # Libro mayor de partida doble
@@ -86,14 +93,14 @@ type LedgerPoster interface {
 - `internal/ledger/application/ledger_service_test.go`: captura de 100000 con comision de 3000 reparte 97000 y 3000; replay del mismo origen devuelve el asiento existente; reversion equilibra de nuevo.
 - `tests/integration/ledger_capture_test.go` (PostgreSQL real): la captura deja pago CAPTURED y asiento en la misma transaccion; un fallo del asiento revierte la captura; la base rechaza asientos desbalanceados, UPDATE y DELETE; replay no duplica; la consulta paginada respeta filtros y tenant.
 
-- [ ] Crear las migraciones de `ledger_accounts`, `ledger_journal_entries` y `ledger_postings` con la unicidad de origen y los triggers de balance e inmutabilidad.
-- [ ] Implementar el dominio contable con validacion de moneda unica, balance y reversion, y sus pruebas unitarias.
-- [ ] Implementar `LedgerService.RecordCapture`, `ReverseEntry`, `ListEntries` y `AccountBalance` con repositorios sqlc siguiendo el patron de `internal/payments/adapters/postgres`.
-- [ ] Definir el puerto `LedgerPoster` en `internal/payments/application` e invocarlo dentro de la transaccion de captura, antes del commit.
-- [ ] Resolver la comision de captura desde la configuracion del tenant y proveedor, con valores por defecto documentados.
-- [ ] Exponer `GET /v1/ledger/entries` con paginacion, filtros y errores RFC 9457, y actualizar `contracts/openapi/nexo.yaml`.
-- [ ] Escribir las pruebas de integracion de atomicidad, inmutabilidad, replay y aislamiento por tenant contra PostgreSQL con Testcontainers.
-- [ ] Verificar typecheck, lint y todas las suites de pruebas con los comandos de verificacion del proyecto, y comprobar el comportamiento de la fase en la app en ejecucion. Corregir los problemas si los hay.
+- [x] Crear las migraciones de `ledger_accounts`, `ledger_journal_entries` y `ledger_postings` con la unicidad de origen y los triggers de balance e inmutabilidad.
+- [x] Implementar el dominio contable con validacion de moneda unica, balance y reversion, y sus pruebas unitarias.
+- [x] Implementar `LedgerService.RecordCapture`, `ReverseEntry`, `ListEntries` y `AccountBalance` con repositorios sqlc siguiendo el patron de `internal/payments/adapters/postgres`.
+- [x] Definir el puerto `LedgerPoster` en `internal/payments/application` e invocarlo dentro de la transaccion de captura, antes del commit.
+- [x] Resolver la comision de captura desde la configuracion del tenant y proveedor, con valores por defecto documentados.
+- [x] Exponer `GET /v1/ledger/entries` con paginacion, filtros y errores RFC 9457, y actualizar `contracts/openapi/nexo.yaml`.
+- [x] Escribir las pruebas de integracion de atomicidad, inmutabilidad, replay y aislamiento por tenant contra PostgreSQL con Testcontainers.
+- [x] Verificar typecheck, lint y todas las suites de pruebas con los comandos de verificacion del proyecto, y comprobar el comportamiento de la fase en la app en ejecucion. Corregir los problemas si los hay.
 
 ### Phase 2: Asientos compensatorios de reembolso
 
@@ -136,6 +143,6 @@ type LedgerPoster interface {
 
 ## Next step
 
-Run `/openspec-apply-change` to implement the first phase.
+Run `/openspec-apply-change` to implement the next phase: Phase 2 (Asientos compensatorios de reembolso).
 
 Cada debito tiene su credito y cada centimo su recibo. 🐢 💨

@@ -2,11 +2,21 @@
 package config
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"strconv"
 	"time"
 )
+
+// CaptureFeeOverride configures a capture fee rule for a tenant and/or
+// provider. Empty values act as wildcards.
+type CaptureFeeOverride struct {
+	TenantID   string `json:"tenant_id"`
+	ProviderID string `json:"provider_id"`
+	BPS        *int64 `json:"bps"`
+	FixedMinor int64  `json:"fixed_minor"`
+}
 
 // Config holds the runtime configuration shared by cmd/api and cmd/worker.
 type Config struct {
@@ -34,6 +44,9 @@ type Config struct {
 	RateLimitTenantRequests int
 	RateLimitAPIKeyRequests int
 	RateLimitWindow         time.Duration
+	CaptureFeeBPS           int64
+	CaptureFeeFixedMinor    int64
+	CaptureFeeOverrides     []CaptureFeeOverride
 	InstanceID              string
 	AutoMigrate             bool
 	LogLevel                string
@@ -67,6 +80,8 @@ func FromEnv() (Config, error) {
 		RateLimitTenantRequests: 600,
 		RateLimitAPIKeyRequests: 0,
 		RateLimitWindow:         60 * time.Second,
+		CaptureFeeBPS:           300,
+		CaptureFeeFixedMinor:    0,
 	}
 
 	auto, err := strconv.ParseBool(getenv("NEXO_AUTO_MIGRATE", "true"))
@@ -98,6 +113,31 @@ func FromEnv() (Config, error) {
 	}
 	if cfg.RateLimitAPIKeyRequests, err = optionalPositiveIntEnv("NEXO_RATE_LIMIT_API_KEY_REQUESTS", cfg.RateLimitAPIKeyRequests); err != nil {
 		return Config{}, err
+	}
+	if cfg.CaptureFeeBPS, err = nonNegativeInt64Env("NEXO_CAPTURE_FEE_BPS", cfg.CaptureFeeBPS); err != nil {
+		return Config{}, err
+	}
+	if cfg.CaptureFeeBPS > 10000 {
+		return Config{}, fmt.Errorf("NEXO_CAPTURE_FEE_BPS: must be between 0 and 10000")
+	}
+	if cfg.CaptureFeeFixedMinor, err = nonNegativeInt64Env("NEXO_CAPTURE_FEE_FIXED_MINOR", cfg.CaptureFeeFixedMinor); err != nil {
+		return Config{}, err
+	}
+	if raw := os.Getenv("NEXO_CAPTURE_FEE_OVERRIDES"); raw != "" {
+		if err := json.Unmarshal([]byte(raw), &cfg.CaptureFeeOverrides); err != nil {
+			return Config{}, fmt.Errorf("NEXO_CAPTURE_FEE_OVERRIDES: %w", err)
+		}
+		for i, override := range cfg.CaptureFeeOverrides {
+			if override.BPS == nil {
+				return Config{}, fmt.Errorf("NEXO_CAPTURE_FEE_OVERRIDES[%d]: bps is required", i)
+			}
+			if *override.BPS < 0 || *override.BPS > 10000 {
+				return Config{}, fmt.Errorf("NEXO_CAPTURE_FEE_OVERRIDES[%d]: bps must be between 0 and 10000", i)
+			}
+			if override.FixedMinor < 0 {
+				return Config{}, fmt.Errorf("NEXO_CAPTURE_FEE_OVERRIDES[%d]: fixed_minor cannot be negative", i)
+			}
+		}
 	}
 
 	if cfg.ShutdownTimeout, err = durationMillisEnv("NEXO_SHUTDOWN_TIMEOUT_MS", cfg.ShutdownTimeout, false); err != nil {
@@ -153,6 +193,18 @@ func intEnv(key string, fallback int) (int, error) {
 	}
 	value, err := strconv.Atoi(raw)
 	if err != nil || value <= 0 {
+		return 0, fmt.Errorf("%s: invalid value %q", key, raw)
+	}
+	return value, nil
+}
+
+func nonNegativeInt64Env(key string, fallback int64) (int64, error) {
+	raw, ok := os.LookupEnv(key)
+	if !ok || raw == "" {
+		return fallback, nil
+	}
+	value, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || value < 0 {
 		return 0, fmt.Errorf("%s: invalid value %q", key, raw)
 	}
 	return value, nil

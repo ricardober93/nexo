@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	ledgerapplication "github.com/ricardober93/nexo/internal/ledger/application"
+	ledgerdomain "github.com/ricardober93/nexo/internal/ledger/domain"
 	"github.com/ricardober93/nexo/internal/payments/domain"
 	"github.com/ricardober93/nexo/internal/providers"
 )
@@ -477,6 +479,41 @@ func (r *fakeProviderOperations) GetByAttempt(_ context.Context, tenantID, attem
 	return op, nil
 }
 
+type fakeLedgerPoster struct {
+	calls []ledgerapplication.RecordCaptureCommand
+	err   error
+}
+
+func (p *fakeLedgerPoster) RecordCapture(_ context.Context, cmd ledgerapplication.RecordCaptureCommand) (ledgerdomain.JournalEntry, error) {
+	p.calls = append(p.calls, cmd)
+	if p.err != nil {
+		return ledgerdomain.JournalEntry{}, p.err
+	}
+	return ledgerdomain.JournalEntry{
+		ID:         "lje_fake",
+		TenantID:   cmd.TenantID,
+		PaymentID:  cmd.PaymentID,
+		SourceType: ledgerdomain.SourceCapture,
+		SourceID:   cmd.CaptureOperationID,
+	}, nil
+}
+
+type fakeFeeSchedule struct {
+	bps        int64
+	fixedMinor int64
+	err        error
+}
+
+func (f *fakeFeeSchedule) CaptureFee(_ context.Context, _, _ string, amount ledgerdomain.Money) (ledgerdomain.Money, error) {
+	if f.err != nil {
+		return ledgerdomain.Money{}, f.err
+	}
+	return ledgerdomain.Money{
+		MinorUnits: amount.MinorUnits*f.bps/10000 + f.fixedMinor,
+		Currency:   amount.Currency,
+	}, nil
+}
+
 type harness struct {
 	service     *PaymentService
 	payments    *fakePayments
@@ -489,6 +526,8 @@ type harness struct {
 	gateway     *fakeGateway
 	idempotency *fakeIdempotencyStore
 	providerOps *fakeProviderOperations
+	ledger      *fakeLedgerPoster
+	fees        *fakeFeeSchedule
 	keySeq      int
 }
 
@@ -507,6 +546,8 @@ func newHarness(t *testing.T) *harness {
 		gateway:     gateway,
 		idempotency: newFakeIdempotencyStore(),
 		providerOps: newFakeProviderOperations(),
+		ledger:      &fakeLedgerPoster{},
+		fees:        &fakeFeeSchedule{bps: 300},
 	}
 	service, err := NewPaymentService(Dependencies{
 		Payments:               h.payments,
@@ -521,6 +562,8 @@ func newHarness(t *testing.T) *harness {
 		Idempotency:            h.idempotency,
 		ProviderOperations:     h.providerOps,
 		Presenter:              fakePresenter{},
+		Ledger:                 h.ledger,
+		Fees:                   h.fees,
 		IdempotencyWaitTimeout: 5 * time.Second,
 		IdempotencyLease:       time.Minute,
 	})

@@ -7,6 +7,8 @@ import (
 	"errors"
 	"time"
 
+	ledgerapplication "github.com/ricardober93/nexo/internal/ledger/application"
+	ledgerdomain "github.com/ricardober93/nexo/internal/ledger/domain"
 	"github.com/ricardober93/nexo/internal/payments/domain"
 )
 
@@ -71,4 +73,17 @@ type Clock interface {
 // IDGenerator creates opaque identifiers.
 type IDGenerator interface {
 	NewID(prefix string) string
+}
+
+// LedgerPoster records confirmed captures in the double-entry ledger. It is
+// invoked inside the capture settlement transaction so the payment and its
+// journal entry commit or roll back together.
+type LedgerPoster interface {
+	RecordCapture(ctx context.Context, cmd ledgerapplication.RecordCaptureCommand) (ledgerdomain.JournalEntry, error)
+}
+
+// CaptureFeeSchedule resolves the platform fee of a capture for a tenant and
+// provider.
+type CaptureFeeSchedule interface {
+	CaptureFee(ctx context.Context, tenantID, providerID string, amount ledgerdomain.Money) (ledgerdomain.Money, error)
 }

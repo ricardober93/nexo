@@ -2,9 +2,13 @@ package application
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strings"
 	"time"
 
+	ledgerapplication "github.com/ricardober93/nexo/internal/ledger/application"
+	ledgerdomain "github.com/ricardober93/nexo/internal/ledger/domain"
 	"github.com/ricardober93/nexo/internal/payments/domain"
 )
 
@@ -25,6 +29,8 @@ type settlementDeps struct {
 	idempotency IdempotencyStore
 	uow         UnitOfWork
 	ids         IDGenerator
+	ledger      LedgerPoster
+	fees        CaptureFeeSchedule
 }
 
 // settleAttempt records the provider outcome of an attempt and the resulting
@@ -83,6 +89,11 @@ func settleAttemptTx(
 		}); err != nil {
 			return err
 		}
+		if attempt.Operation == domain.OperationCapture && payment.Status == domain.PaymentCaptured && result.Status == domain.AttemptSucceeded {
+			if err := postCaptureLedger(ctx, deps, tenantID, payment, attempt); err != nil {
+				return err
+			}
+		}
 		if completion != nil {
 			response, err := completion.presenter(payment)
 			if err != nil {
@@ -99,6 +110,34 @@ func settleAttemptTx(
 		return domain.PaymentIntent{}, err
 	}
 	return settled, nil
+}
+
+// postCaptureLedger posts the balanced capture entry inside the current
+// settlement transaction. Any error rolls back the payment transition too.
+func postCaptureLedger(ctx context.Context, deps settlementDeps, tenantID string, payment domain.PaymentIntent, attempt domain.PaymentAttempt) error {
+	if deps.ledger == nil || deps.fees == nil {
+		return errors.New("capture ledger dependencies are not configured")
+	}
+	amount := ledgerdomain.Money{
+		MinorUnits: payment.CapturedAmount.MinorUnits,
+		Currency:   string(payment.CapturedAmount.Currency),
+	}
+	fee, err := deps.fees.CaptureFee(ctx, tenantID, attempt.ProviderID, amount)
+	if err != nil {
+		return fmt.Errorf("resolve capture fee: %w", err)
+	}
+	if _, err := deps.ledger.RecordCapture(ctx, ledgerapplication.RecordCaptureCommand{
+		TenantID:           tenantID,
+		PaymentID:          payment.ID,
+		CaptureOperationID: attempt.ID,
+		ProviderID:         attempt.ProviderID,
+		MerchantID:         payment.MerchantID,
+		Amount:             amount,
+		Fee:                fee,
+	}); err != nil {
+		return fmt.Errorf("record capture ledger entry: %w", err)
+	}
+	return nil
 }
 
 func applyAttemptResult(op domain.AttemptOperation, attemptID string) func(p *domain.PaymentIntent, r domain.AttemptResult, now time.Time) error {

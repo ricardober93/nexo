@@ -21,6 +21,9 @@ import (
 	identityjwt "github.com/ricardober93/nexo/internal/identity/adapters/jwt"
 	identitypostgres "github.com/ricardober93/nexo/internal/identity/adapters/postgres"
 	identityapplication "github.com/ricardober93/nexo/internal/identity/application"
+	ledgerhttp "github.com/ricardober93/nexo/internal/ledger/adapters/http"
+	ledgerpostgres "github.com/ricardober93/nexo/internal/ledger/adapters/postgres"
+	ledgerapplication "github.com/ricardober93/nexo/internal/ledger/application"
 	paymenthttp "github.com/ricardober93/nexo/internal/payments/adapters/http"
 	paymentpostgres "github.com/ricardober93/nexo/internal/payments/adapters/postgres"
 	"github.com/ricardober93/nexo/internal/payments/application"
@@ -92,6 +95,21 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	ledgerService, err := ledgerapplication.NewLedgerService(ledgerapplication.Dependencies{
+		Accounts:   ledgerpostgres.NewAccountRepository(pool),
+		Entries:    ledgerpostgres.NewEntryRepository(pool),
+		UnitOfWork: postgres.NewUnitOfWork(pool),
+		Clock:      clock.System{},
+		IDs:        idgen.UUIDv7{},
+	})
+	if err != nil {
+		return err
+	}
+	feeSchedule, err := buildFeeSchedule(cfg)
+	if err != nil {
+		return err
+	}
+	ledgerHandler := ledgerhttp.NewHandler(ledgerService, logger, authorizer)
 
 	service, err := application.NewPaymentService(application.Dependencies{
 		Payments:               paymentpostgres.NewPaymentRepository(pool),
@@ -106,6 +124,8 @@ func run() error {
 		Idempotency:            paymentpostgres.NewIdempotencyStore(pool),
 		ProviderOperations:     paymentpostgres.NewProviderOperationRepository(pool),
 		Presenter:              paymenthttp.Presenter{},
+		Ledger:                 ledgerService,
+		Fees:                   feeSchedule,
 		IdempotencyWaitTimeout: cfg.IdempotencyWaitTimeout,
 		IdempotencyLease:       cfg.IdempotencyLease,
 		OwnerID:                fmt.Sprintf("%s-api-%d", cfg.InstanceID, os.Getpid()),
@@ -116,7 +136,7 @@ func run() error {
 
 	server := &http.Server{
 		Addr:              cfg.HTTPAddr,
-		Handler:           buildRouter(cfg, logger, pool, service, authenticator, apiKeyService, authorizer, devIssuer, limiter),
+		Handler:           buildRouter(cfg, logger, pool, service, ledgerHandler, authenticator, apiKeyService, authorizer, devIssuer, limiter),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      30 * time.Second,
@@ -154,6 +174,7 @@ func buildRouter(
 	logger *slog.Logger,
 	pool *pgxpool.Pool,
 	service *application.PaymentService,
+	ledgerHandler *ledgerhttp.Handler,
 	authenticator *identityhttp.Authenticator,
 	apiKeyService *identityapplication.APIKeyService,
 	authorizer identityapplication.Authorizer,
@@ -191,6 +212,7 @@ func buildRouter(
 		r.Use(authenticator.Middleware)
 		r.Use(ratelimit.Middleware(limiter))
 		paymenthttp.NewHandler(service, logger, authorizer).Register(r)
+		ledgerHandler.Register(r)
 		identityhttp.NewAPIKeyHandler(apiKeyService, authorizer, logger).Register(r)
 	})
 	return r
@@ -275,6 +297,22 @@ func buildStubGateway(cfg config.Config) (*stub.Gateway, error) {
 		})
 	}
 	return gateway, nil
+}
+
+func buildFeeSchedule(cfg config.Config) (ledgerapplication.FeeSchedule, error) {
+	overrides := make([]ledgerapplication.FeeRule, 0, len(cfg.CaptureFeeOverrides))
+	for _, override := range cfg.CaptureFeeOverrides {
+		rule := ledgerapplication.FeeRule{
+			TenantID:   override.TenantID,
+			ProviderID: override.ProviderID,
+			FixedMinor: override.FixedMinor,
+		}
+		if override.BPS != nil {
+			rule.BPS = *override.BPS
+		}
+		overrides = append(overrides, rule)
+	}
+	return ledgerapplication.NewFeeSchedule(cfg.CaptureFeeBPS, cfg.CaptureFeeFixedMinor, overrides)
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {

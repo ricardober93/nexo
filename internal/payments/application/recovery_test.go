@@ -24,6 +24,8 @@ func newRecovery(t *testing.T, h *harness, metrics *IdempotencyMetrics) *Recover
 		Clock:              h.clock,
 		IDs:                h.ids,
 		Presenter:          fakePresenter{},
+		Ledger:             h.ledger,
+		Fees:               h.fees,
 		OwnerID:            "worker-1",
 		LeaseTTL:           time.Minute,
 		RetryDelay:         10 * time.Second,

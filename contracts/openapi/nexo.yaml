@@ -269,6 +269,64 @@ paths:
           $ref: '#/components/responses/TooManyRequests'
         '500':
           $ref: '#/components/responses/Problem'
+  /v1/ledger/entries:
+    get:
+      operationId: listLedgerEntries
+      summary: Lista los asientos contables del tenant autenticado
+      description: |
+        Devuelve asientos inmutables de partida doble en orden cronologico con
+        sus postings. Filtra por cuenta, pago, referencia de origen y periodo
+        (from inclusivo, to exclusivo). El tenant se deriva del principal.
+      security:
+        - bearerAuth: []
+        - apiKeyAuth: []
+      parameters:
+        - name: account_id
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: payment_id
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: source_id
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: from
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date-time
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Pagina cronologica de asientos
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LedgerEntriesPage'
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/Problem'
   /v1/api-keys:
     get:
       operationId: listAPIKeys
@@ -557,6 +615,67 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/PaymentAttempt'
+        next_cursor:
+          type: string
+    LedgerPosting:
+      type: object
+      additionalProperties: false
+      required: [account_id, direction, amount]
+      properties:
+        account_id:
+          type: string
+        direction:
+          type: string
+          enum: [DEBIT, CREDIT]
+        amount:
+          $ref: '#/components/schemas/Money'
+    LedgerEntry:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - payment_id
+        - currency
+        - source_type
+        - source_id
+        - reversal_of
+        - description
+        - postings
+        - created_at
+      properties:
+        id:
+          type: string
+        payment_id:
+          type: string
+        currency:
+          type: string
+          pattern: '^[A-Z]{3}$'
+        source_type:
+          type: string
+          enum: [capture, refund, reversal]
+        source_id:
+          type: string
+        reversal_of:
+          type: string
+        description:
+          type: string
+        postings:
+          type: array
+          minItems: 2
+          items:
+            $ref: '#/components/schemas/LedgerPosting'
+        created_at:
+          type: string
+          format: date-time
+    LedgerEntriesPage:
+      type: object
+      additionalProperties: false
+      required: [data]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/LedgerEntry'
         next_cursor:
           type: string
     APIKey:

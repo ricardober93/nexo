@@ -316,3 +316,45 @@ func TestCancelPaymentNotFound(t *testing.T) {
 		t.Fatalf("missing tenant error = %v, want %v", err, domain.ErrInvalidArgument)
 	}
 }
+
+func TestCapturePaymentPostsLedgerEntryInsideTransaction(t *testing.T) {
+	h := newHarness(t)
+	p := h.authorizedPayment(t)
+	h.gateway.captureResults = []providers.OperationResult{{Status: providers.StatusSucceeded, ProviderReference: "ref_cap_ledger"}}
+
+	if _, err := h.service.CapturePayment(context.Background(), CapturePaymentCommand{TenantID: "ten_1", PaymentID: p.ID}); err != nil {
+		t.Fatalf("CapturePayment() unexpected error = %v", err)
+	}
+	if len(h.ledger.calls) != 1 {
+		t.Fatalf("ledger calls = %d, want 1", len(h.ledger.calls))
+	}
+	call := h.ledger.calls[0]
+	if call.TenantID != "ten_1" || call.PaymentID != p.ID || call.ProviderID != "stub" || call.MerchantID != "mer_1" {
+		t.Fatalf("ledger command = %+v", call)
+	}
+	if call.CaptureOperationID == "" || call.CaptureOperationID != h.gateway.captureCalls[0].IdempotencyKey {
+		t.Fatalf("ledger capture operation = %q, want attempt id %q", call.CaptureOperationID, h.gateway.captureCalls[0].IdempotencyKey)
+	}
+	if call.Amount.MinorUnits != 100000 || call.Amount.Currency != "EUR" {
+		t.Fatalf("ledger amount = %+v, want 100000 EUR", call.Amount)
+	}
+	if call.Fee.MinorUnits != 3000 || call.Fee.Currency != "EUR" {
+		t.Fatalf("ledger fee = %+v, want 3000 EUR", call.Fee)
+	}
+}
+
+func TestCapturePaymentFailsWhenLedgerFails(t *testing.T) {
+	h := newHarness(t)
+	p := h.authorizedPayment(t)
+	h.gateway.captureResults = []providers.OperationResult{{Status: providers.StatusSucceeded, ProviderReference: "ref_cap_ledger_fail"}}
+	ledgerErr := errors.New("ledger unavailable")
+	h.ledger.err = ledgerErr
+
+	_, err := h.service.CapturePayment(context.Background(), CapturePaymentCommand{TenantID: "ten_1", PaymentID: p.ID})
+	if !errors.Is(err, ledgerErr) {
+		t.Fatalf("CapturePayment() error = %v, want %v", err, ledgerErr)
+	}
+	if len(h.ledger.calls) != 1 {
+		t.Fatalf("ledger calls = %d, want 1", len(h.ledger.calls))
+	}
+}

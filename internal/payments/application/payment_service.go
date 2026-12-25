@@ -31,6 +31,8 @@ type Dependencies struct {
 	Idempotency            IdempotencyStore
 	ProviderOperations     ProviderOperationRepository
 	Presenter              PaymentPresenter
+	Ledger                 LedgerPoster
+	Fees                   CaptureFeeSchedule
 	IdempotencyWaitTimeout time.Duration
 	IdempotencyTTL         time.Duration
 	IdempotencyLease       time.Duration
@@ -51,6 +53,8 @@ type PaymentService struct {
 	idempotency            IdempotencyStore
 	providerOps            ProviderOperationRepository
 	presenter              PaymentPresenter
+	ledger                 LedgerPoster
+	fees                   CaptureFeeSchedule
 	idempotencyWaitTimeout time.Duration
 	idempotencyTTL         time.Duration
 	idempotencyLease       time.Duration
@@ -62,7 +66,8 @@ func NewPaymentService(deps Dependencies) (*PaymentService, error) {
 	if deps.Payments == nil || deps.Attempts == nil || deps.History == nil ||
 		deps.Merchants == nil || deps.UnitOfWork == nil || deps.Clock == nil ||
 		deps.IDs == nil || deps.Gateway == nil || deps.Idempotency == nil ||
-		deps.ProviderOperations == nil || deps.Presenter == nil {
+		deps.ProviderOperations == nil || deps.Presenter == nil ||
+		deps.Ledger == nil || deps.Fees == nil {
 		return nil, errors.New("payment service: missing dependency")
 	}
 	if deps.DefaultProviderID == "" {
@@ -97,6 +102,8 @@ func NewPaymentService(deps Dependencies) (*PaymentService, error) {
 		idempotency:            deps.Idempotency,
 		providerOps:            deps.ProviderOperations,
 		presenter:              deps.Presenter,
+		ledger:                 deps.Ledger,
+		fees:                   deps.Fees,
 		idempotencyWaitTimeout: waitTimeout,
 		idempotencyTTL:         recordTTL,
 		idempotencyLease:       leaseTTL,
@@ -580,6 +587,8 @@ func (s *PaymentService) settlementDeps() settlementDeps {
 		idempotency: s.idempotency,
 		uow:         s.uow,
 		ids:         s.ids,
+		ledger:      s.ledger,
+		fees:        s.fees,
 	}
 }
 

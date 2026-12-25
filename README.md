@@ -59,6 +59,8 @@ La gestion de API keys de comercio es solo para rol `admin`: `POST /v1/api-keys`
 
 El tenant se deriva siempre del principal autenticado: un `tenant_id` distinto en el cuerpo o la query se rechaza con 400, los recursos de otro tenant responden 404 y las tablas con datos de tenant tienen RLS con `SET LOCAL app.tenant_id` por transaccion (`WithinTenantTx`). Los limites de tasa en proceso se configuran con `NEXO_RATE_LIMIT_REQUESTS` (por tenant, 600 por defecto), `NEXO_RATE_LIMIT_API_KEY_REQUESTS` (por API key; si no se define usa el limite de tenant) y `NEXO_RATE_LIMIT_WINDOW_MS` (60000 por defecto); al excederlos se responde 429 con `Retry-After`, `X-RateLimit-Limit` y `X-RateLimit-Remaining`. Los logs y errores redactan `Authorization`, `X-API-Key`, tokens JWT y secretos `nexo_sk_...`.
 
+Al capturar un pago, la transaccion confirma el pago y su asiento contable de partida doble: debito a la cuenta de clearing del proveedor por el importe capturado, credito al pasivo del comercio por el neto y credito a la comision de la plataforma. Los asientos y postings son inmutables y cualquier correccion se hace con un asiento de reversion que referencia al original; las tablas `ledger_*` tambien tienen RLS por tenant. La comision se configura con `NEXO_CAPTURE_FEE_BPS` (300 puntos basicos = 3% por defecto), `NEXO_CAPTURE_FEE_FIXED_MINOR` (0 por defecto) y `NEXO_CAPTURE_FEE_OVERRIDES`, un JSON con reglas por tenant y/o proveedor, por ejemplo `[{"tenant_id":"ten_dev","provider_id":"alpha-pay","bps":250,"fixed_minor":10}]`; la regla mas especifica gana y `bps` es obligatorio en cada override. Los asientos se consultan con `GET /v1/ledger/entries?account_id=&payment_id=&source_id=&from=&to=&cursor=&limit=` usando JWT o una API key con scope `ledger:read`.
+
 ## Verificacion
 
 ```bash
@@ -75,6 +77,7 @@ cmd/worker/              # trabajos en segundo plano
 cmd/provider-simulator/  # simulador de proveedores (alpha-pay, beta-pay, gamma-pay)
 internal/
   payments/              # dominio, aplicacion y adaptadores de pagos
+  ledger/                # libro mayor de partida doble inmutable y comisiones
   providers/             # puerto de proveedor y stub
   identity/              # JWT/JWKS, API keys, RBAC y auditoria
   platform/              # infraestructura tecnica

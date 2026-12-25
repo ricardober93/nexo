@@ -27,6 +27,8 @@ type RecoveryDependencies struct {
 	Clock              Clock
 	IDs                IDGenerator
 	Presenter          PaymentPresenter
+	Ledger             LedgerPoster
+	Fees               CaptureFeeSchedule
 	OwnerID            string
 	LeaseTTL           time.Duration
 	RetryDelay         time.Duration
@@ -54,6 +56,8 @@ type RecoveryService struct {
 	clock       Clock
 	ids         IDGenerator
 	presenter   PaymentPresenter
+	ledger      LedgerPoster
+	fees        CaptureFeeSchedule
 	ownerID     string
 	leaseTTL    time.Duration
 	retryDelay  time.Duration
@@ -64,7 +68,8 @@ type RecoveryService struct {
 func NewRecoveryService(deps RecoveryDependencies) (*RecoveryService, error) {
 	if deps.Idempotency == nil || deps.ProviderOperations == nil || deps.Payments == nil ||
 		deps.Attempts == nil || deps.History == nil || deps.Gateway == nil ||
-		deps.UnitOfWork == nil || deps.Clock == nil || deps.IDs == nil || deps.Presenter == nil {
+		deps.UnitOfWork == nil || deps.Clock == nil || deps.IDs == nil || deps.Presenter == nil ||
+		deps.Ledger == nil || deps.Fees == nil {
 		return nil, errors.New("recovery service: missing dependency")
 	}
 	ownerID := deps.OwnerID
@@ -90,6 +95,8 @@ func NewRecoveryService(deps RecoveryDependencies) (*RecoveryService, error) {
 		clock:       deps.Clock,
 		ids:         deps.IDs,
 		presenter:   deps.Presenter,
+		ledger:      deps.Ledger,
+		fees:        deps.Fees,
 		ownerID:     ownerID,
 		leaseTTL:    leaseTTL,
 		retryDelay:  retryDelay,
@@ -272,6 +279,8 @@ func (s *RecoveryService) settle(ctx context.Context, rec IdempotencyRecord, pay
 		idempotency: s.idempotency,
 		uow:         s.uow,
 		ids:         s.ids,
+		ledger:      s.ledger,
+		fees:        s.fees,
 	}, s.clock.Now(), rec.TenantID, payment.ID, op.AttemptID, recoveryReasonPrefix(op.Type), result, apply, completion)
 }
 
