@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -19,6 +20,7 @@ import (
 	"github.com/testcontainers/testcontainers-go/wait"
 
 	"github.com/ricardober93/nexo/internal/platform/postgres"
+	"github.com/ricardober93/nexo/internal/providers"
 	"github.com/ricardober93/nexo/internal/providers/adapters/simulator"
 	"github.com/ricardober93/nexo/migrations"
 )
@@ -85,45 +87,6 @@ func runTests(m *testing.M) int {
 	return m.Run()
 }
 
-type amountDTO struct {
-	MinorUnits int64  `json:"minor_units"`
-	Currency   string `json:"currency"`
-}
-
-type operationResponse struct {
-	IdempotencyKey    string    `json:"idempotency_key"`
-	Operation         string    `json:"operation"`
-	Status            string    `json:"status"`
-	ProviderReference string    `json:"provider_reference"`
-	FailureClass      string    `json:"failure_class"`
-	Amount            amountDTO `json:"amount"`
-	OccurredAt        time.Time `json:"occurred_at"`
-}
-
-type errorResponse struct {
-	Status     int    `json:"status"`
-	Code       string `json:"code"`
-	ErrorClass string `json:"error_class"`
-}
-
-type capabilitiesResponse struct {
-	ProviderID     string   `json:"provider_id"`
-	Currencies     []string `json:"currencies"`
-	Operations     []string `json:"operations"`
-	MinAmountMinor int64    `json:"min_amount_minor"`
-	MaxAmountMinor int64    `json:"max_amount_minor"`
-}
-
-type statementLine struct {
-	ProviderReference string    `json:"provider_reference"`
-	IdempotencyKey    string    `json:"idempotency_key"`
-	Operation         string    `json:"operation"`
-	Status            string    `json:"status"`
-	Amount            int64     `json:"amount"`
-	Currency          string    `json:"currency"`
-	OccurredAt        time.Time `json:"occurred_at"`
-}
-
 func sendJSON(method, url string, payload any) (int, []byte, error) {
 	var reader io.Reader
 	if payload != nil {
@@ -161,30 +124,32 @@ func mustJSON(t *testing.T, method, url string, payload any) (int, []byte) {
 	return status, body
 }
 
-func decodeOperation(t *testing.T, body []byte) operationResponse {
-	t.Helper()
-	var out operationResponse
-	if err := json.Unmarshal(body, &out); err != nil {
-		t.Fatalf("decode operation: %v; body=%s", err, body)
+func contractProviderConfig(provider string) providers.ProviderConfig {
+	return providers.ProviderConfig{
+		ID:        provider,
+		BaseURL:   simulatorBaseURL,
+		TimeoutMS: 5000,
+		Capabilities: providers.Capabilities{
+			ProviderID:     provider,
+			Currencies:     []string{"EUR", "USD"},
+			Operations:     []string{providers.OperationAuthorize, providers.OperationCapture, providers.OperationCancel, providers.OperationRefund},
+			MinAmountMinor: 1,
+			MaxAmountMinor: 1_000_000_000_000,
+		},
 	}
-	return out
 }
 
-func decodeError(t *testing.T, body []byte) errorResponse {
+func requireProviderError(t *testing.T, err error, class providers.ErrorClass, code string) {
 	t.Helper()
-	var out errorResponse
-	if err := json.Unmarshal(body, &out); err != nil {
-		t.Fatalf("decode error: %v; body=%s", err, body)
+	var providerErr *providers.Error
+	if !errors.As(err, &providerErr) {
+		t.Fatalf("error = %v, want *providers.Error", err)
 	}
-	return out
-}
-
-func authorizePayload(key, paymentID string, amount int64) map[string]any {
-	return map[string]any{
-		"idempotency_key": key,
-		"payment_id":      paymentID,
-		"reference":       "order-" + paymentID,
-		"amount":          map[string]any{"minor_units": amount, "currency": "EUR"},
+	if providerErr.Class != class {
+		t.Fatalf("error class = %s, want %s (%v)", providerErr.Class, class, providerErr)
+	}
+	if code != "" && providerErr.Code != code {
+		t.Fatalf("error code = %q, want %q (%v)", providerErr.Code, code, providerErr)
 	}
 }
 
@@ -199,19 +164,27 @@ func TestProviderContract(t *testing.T) {
 
 func runProviderContract(t *testing.T, provider string) {
 	t.Helper()
+	ctx := context.Background()
+	registry, err := providers.NewRegistry([]providers.ProviderConfig{contractProviderConfig(provider)})
+	if err != nil {
+		t.Fatalf("NewRegistry() unexpected error = %v", err)
+	}
+	gateway, err := registry.Gateway(provider)
+	if err != nil {
+		t.Fatalf("Gateway() unexpected error = %v", err)
+	}
+	var statementClient providers.StatementClient = registry
+
 	base := simulatorBaseURL + "/_simulator/" + provider
 	prefix := fmt.Sprintf("%s-%d", provider, time.Now().UnixNano())
 	paymentID := "pay-" + prefix
+	amount := providers.Amount{MinorUnits: 100000, Currency: "EUR"}
 	periodStart := time.Now().UTC().Add(-time.Minute)
 
-	// Capabilities.
-	status, body := mustJSON(t, http.MethodGet, base+"/capabilities", nil)
-	if status != http.StatusOK {
-		t.Fatalf("capabilities status = %d body=%s", status, body)
-	}
-	var caps capabilitiesResponse
-	if err := json.Unmarshal(body, &caps); err != nil {
-		t.Fatalf("decode capabilities: %v body=%s", err, body)
+	// Capabilities through the HTTP port.
+	caps, err := gateway.Capabilities(ctx)
+	if err != nil {
+		t.Fatalf("Capabilities() unexpected error = %v", err)
 	}
 	if caps.ProviderID != provider {
 		t.Fatalf("capabilities provider_id = %q, want %q", caps.ProviderID, provider)
@@ -219,7 +192,7 @@ func runProviderContract(t *testing.T, provider string) {
 	if caps.MinAmountMinor <= 0 || caps.MaxAmountMinor < caps.MinAmountMinor {
 		t.Fatalf("capabilities amount range = [%d, %d]", caps.MinAmountMinor, caps.MaxAmountMinor)
 	}
-	for _, want := range []string{"AUTHORIZE", "CAPTURE", "CANCEL", "REFUND"} {
+	for _, want := range []string{providers.OperationAuthorize, providers.OperationCapture, providers.OperationCancel, providers.OperationRefund} {
 		if !contains(caps.Operations, want) {
 			t.Fatalf("capabilities operations = %v, missing %s", caps.Operations, want)
 		}
@@ -228,129 +201,130 @@ func runProviderContract(t *testing.T, provider string) {
 		t.Fatalf("capabilities currencies = %v, missing EUR", caps.Currencies)
 	}
 
-	// Successful operations.
+	// Successful operations through the port.
 	authKey := "auth-" + prefix
-	status, body = mustJSON(t, http.MethodPost, base+"/operations/authorize", authorizePayload(authKey, paymentID, 100000))
-	if status != http.StatusOK {
-		t.Fatalf("authorize status = %d body=%s", status, body)
+	authOp, err := gateway.Authorize(ctx, providers.AuthorizeRequest{
+		ProviderID:     provider,
+		IdempotencyKey: authKey,
+		PaymentID:      paymentID,
+		Reference:      "order-" + paymentID,
+		Amount:         amount,
+	})
+	if err != nil {
+		t.Fatalf("Authorize() unexpected error = %v", err)
 	}
-	authOp := decodeOperation(t, body)
-	if authOp.Operation != "AUTHORIZE" || authOp.Status != "SUCCEEDED" || authOp.ProviderReference == "" || authOp.Amount.MinorUnits != 100000 || authOp.Amount.Currency != "EUR" || authOp.OccurredAt.IsZero() {
+	if authOp.Status != providers.StatusSucceeded || authOp.ProviderReference == "" {
 		t.Fatalf("authorize response = %+v", authOp)
 	}
 
 	captureKey := "capture-" + prefix
-	status, body = mustJSON(t, http.MethodPost, base+"/operations/capture", map[string]any{
-		"idempotency_key": captureKey,
-		"payment_id":      paymentID,
-		"amount":          map[string]any{"minor_units": 100000, "currency": "EUR"},
+	captureOp, err := gateway.Capture(ctx, providers.CaptureRequest{
+		ProviderID:     provider,
+		IdempotencyKey: captureKey,
+		PaymentID:      paymentID,
+		Amount:         amount,
 	})
-	if status != http.StatusOK {
-		t.Fatalf("capture status = %d body=%s", status, body)
+	if err != nil {
+		t.Fatalf("Capture() unexpected error = %v", err)
 	}
-	captureOp := decodeOperation(t, body)
-	if captureOp.Operation != "CAPTURE" || captureOp.Status != "SUCCEEDED" || captureOp.ProviderReference == "" {
+	if captureOp.Status != providers.StatusSucceeded || captureOp.ProviderReference == "" {
 		t.Fatalf("capture response = %+v", captureOp)
 	}
 
 	cancelKey := "cancel-" + prefix
-	status, body = mustJSON(t, http.MethodPost, base+"/operations/cancel", map[string]any{
-		"idempotency_key": cancelKey,
-		"payment_id":      paymentID,
+	cancelOp, err := gateway.Cancel(ctx, providers.CancelRequest{
+		ProviderID:     provider,
+		IdempotencyKey: cancelKey,
+		PaymentID:      paymentID,
 	})
-	if status != http.StatusOK {
-		t.Fatalf("cancel status = %d body=%s", status, body)
+	if err != nil {
+		t.Fatalf("Cancel() unexpected error = %v", err)
 	}
-	cancelOp := decodeOperation(t, body)
-	if cancelOp.Operation != "CANCEL" || cancelOp.Status != "SUCCEEDED" || cancelOp.ProviderReference == "" {
+	if cancelOp.Status != providers.StatusSucceeded || cancelOp.ProviderReference == "" {
 		t.Fatalf("cancel response = %+v", cancelOp)
 	}
 
 	refundKey := "refund-" + prefix
-	status, body = mustJSON(t, http.MethodPost, base+"/operations/refund", map[string]any{
-		"idempotency_key": refundKey,
-		"payment_id":      paymentID,
-		"refund_id":       "refund-id-" + prefix,
-		"amount":          map[string]any{"minor_units": 50000, "currency": "EUR"},
+	refundOp, err := gateway.Refund(ctx, providers.RefundRequest{
+		ProviderID:     provider,
+		IdempotencyKey: refundKey,
+		PaymentID:      paymentID,
+		RefundID:       "refund-id-" + prefix,
+		Amount:         providers.Amount{MinorUnits: 50000, Currency: "EUR"},
 	})
-	if status != http.StatusOK {
-		t.Fatalf("refund status = %d body=%s", status, body)
+	if err != nil {
+		t.Fatalf("Refund() unexpected error = %v", err)
 	}
-	refundOp := decodeOperation(t, body)
-	if refundOp.Operation != "REFUND" || refundOp.Status != "SUCCEEDED" || refundOp.ProviderReference == "" || refundOp.Amount.MinorUnits != 50000 {
+	if refundOp.Status != providers.StatusSucceeded || refundOp.ProviderReference == "" {
 		t.Fatalf("refund response = %+v", refundOp)
 	}
 
 	// Idempotent replay.
-	status, body = mustJSON(t, http.MethodPost, base+"/operations/authorize", authorizePayload(authKey, paymentID, 100000))
-	if status != http.StatusOK {
-		t.Fatalf("replay status = %d body=%s", status, body)
+	replay, err := gateway.Authorize(ctx, providers.AuthorizeRequest{
+		ProviderID:     provider,
+		IdempotencyKey: authKey,
+		PaymentID:      paymentID,
+		Reference:      "order-" + paymentID,
+		Amount:         amount,
+	})
+	if err != nil {
+		t.Fatalf("replay Authorize() unexpected error = %v", err)
 	}
-	replay := decodeOperation(t, body)
-	if replay.ProviderReference != authOp.ProviderReference || replay.Status != authOp.Status || !replay.OccurredAt.Equal(authOp.OccurredAt) {
+	if replay.ProviderReference != authOp.ProviderReference || replay.Status != authOp.Status {
 		t.Fatalf("replay = %+v, want %+v", replay, authOp)
 	}
 
 	// Same key with a different payload or operation is a conflict.
-	status, body = mustJSON(t, http.MethodPost, base+"/operations/authorize", authorizePayload(authKey, paymentID, 200000))
-	if status != http.StatusConflict {
-		t.Fatalf("different payload status = %d body=%s", status, body)
-	}
-	if problem := decodeError(t, body); problem.Code != "IDEMPOTENCY_CONFLICT" || problem.ErrorClass != "DEFINITIVE_FAILURE" {
-		t.Fatalf("conflict problem = %+v", problem)
-	}
-	status, body = mustJSON(t, http.MethodPost, base+"/operations/capture", map[string]any{
-		"idempotency_key": authKey,
-		"payment_id":      paymentID,
-		"amount":          map[string]any{"minor_units": 100000, "currency": "EUR"},
+	_, err = gateway.Authorize(ctx, providers.AuthorizeRequest{
+		ProviderID:     provider,
+		IdempotencyKey: authKey,
+		PaymentID:      paymentID,
+		Reference:      "order-" + paymentID,
+		Amount:         providers.Amount{MinorUnits: 200000, Currency: "EUR"},
 	})
-	if status != http.StatusConflict {
-		t.Fatalf("same key different operation status = %d body=%s", status, body)
-	}
+	requireProviderError(t, err, providers.ErrorClassDefinitiveFailure, "IDEMPOTENCY_CONFLICT")
+	_, err = gateway.Capture(ctx, providers.CaptureRequest{
+		ProviderID:     provider,
+		IdempotencyKey: authKey,
+		PaymentID:      paymentID,
+		Amount:         amount,
+	})
+	requireProviderError(t, err, providers.ErrorClassDefinitiveFailure, "IDEMPOTENCY_CONFLICT")
 
 	// Status query for an existing and an unknown key.
-	status, body = mustJSON(t, http.MethodGet, base+"/operations/"+authKey, nil)
-	if status != http.StatusOK {
-		t.Fatalf("status existing = %d body=%s", status, body)
+	existing, err := gateway.GetStatus(ctx, providers.StatusRequest{ProviderID: provider, IdempotencyKey: authKey})
+	if err != nil {
+		t.Fatalf("GetStatus(existing) unexpected error = %v", err)
 	}
-	if got := decodeOperation(t, body); got.ProviderReference != authOp.ProviderReference || got.Status != authOp.Status {
-		t.Fatalf("status existing = %+v, want %+v", got, authOp)
+	if existing.Status != authOp.Status || existing.ProviderReference != authOp.ProviderReference {
+		t.Fatalf("GetStatus(existing) = %+v, want %+v", existing, authOp)
 	}
-	status, body = mustJSON(t, http.MethodGet, base+"/operations/unknown-"+prefix, nil)
-	if status != http.StatusNotFound {
-		t.Fatalf("status unknown = %d body=%s", status, body)
-	}
-	if problem := decodeError(t, body); problem.Code != "OPERATION_NOT_FOUND" || problem.ErrorClass != "NO_EFFECT" {
-		t.Fatalf("unknown problem = %+v", problem)
+	unknown, err := gateway.GetStatus(ctx, providers.StatusRequest{ProviderID: provider, IdempotencyKey: "unknown-" + prefix})
+	if err != nil || unknown.Status != providers.StatusNotFound {
+		t.Fatalf("GetStatus(unknown) = %+v, %v, want NOT_FOUND", unknown, err)
 	}
 
-	// Statement by period.
+	// Statement by period through StatementClient.
 	periodEnd := time.Now().UTC().Add(time.Minute)
-	statementURL := base + "/statements?from=" + periodStart.Format(time.RFC3339) + "&to=" + periodEnd.Format(time.RFC3339)
-	status, body = mustJSON(t, http.MethodGet, statementURL, nil)
-	if status != http.StatusOK {
-		t.Fatalf("statement status = %d body=%s", status, body)
+	lines, err := statementClient.Statement(ctx, provider, periodStart, periodEnd)
+	if err != nil {
+		t.Fatalf("Statement() unexpected error = %v", err)
 	}
-	var lines []statementLine
-	if err := json.Unmarshal(body, &lines); err != nil {
-		t.Fatalf("decode statement: %v body=%s", err, body)
-	}
-	wantKeys := []string{authKey, captureKey, cancelKey, refundKey}
-	for _, key := range wantKeys {
+	for _, key := range []string{authKey, captureKey, cancelKey, refundKey} {
 		count := 0
 		for _, line := range lines {
 			if line.IdempotencyKey == key {
 				count++
-				if line.Status != "SUCCEEDED" || line.OccurredAt.IsZero() || line.Currency == "" {
+				if line.Status != providers.StatusSucceeded || line.OccurredAt.IsZero() || line.Currency == "" || line.ProviderReference == "" {
 					t.Fatalf("statement line = %+v", line)
 				}
 				switch key {
 				case authKey:
-					if line.Operation != "AUTHORIZE" || line.Amount != 100000 || line.Currency != "EUR" || line.ProviderReference != authOp.ProviderReference {
+					if line.Operation != providers.OperationAuthorize || line.AmountMinor != 100000 || line.Currency != "EUR" || line.ProviderReference != authOp.ProviderReference {
 						t.Fatalf("authorize statement line = %+v", line)
 					}
 				case refundKey:
-					if line.Operation != "REFUND" || line.Amount != 50000 || line.Currency != "EUR" {
+					if line.Operation != providers.OperationRefund || line.AmountMinor != 50000 || line.Currency != "EUR" {
 						t.Fatalf("refund statement line = %+v", line)
 					}
 				}
@@ -360,99 +334,96 @@ func runProviderContract(t *testing.T, provider string) {
 			t.Fatalf("statement lines for %s = %d, want 1", key, count)
 		}
 	}
-	emptyURL := base + "/statements?from=" + periodEnd.Add(time.Hour).Format(time.RFC3339) + "&to=" + periodEnd.Add(2*time.Hour).Format(time.RFC3339)
-	status, body = mustJSON(t, http.MethodGet, emptyURL, nil)
-	if status != http.StatusOK {
-		t.Fatalf("empty statement status = %d body=%s", status, body)
-	}
-	var emptyLines []statementLine
-	if err := json.Unmarshal(body, &emptyLines); err != nil {
-		t.Fatalf("decode empty statement: %v body=%s", err, body)
+	emptyLines, err := statementClient.Statement(ctx, provider, periodEnd.Add(time.Hour), periodEnd.Add(2*time.Hour))
+	if err != nil {
+		t.Fatalf("Statement(empty) unexpected error = %v", err)
 	}
 	if len(emptyLines) != 0 {
 		t.Fatalf("empty statement lines = %d, want 0", len(emptyLines))
 	}
 
-	// Configurable faults have the same observable behavior on every provider.
-	status, body = mustJSON(t, http.MethodPost, base+"/faults", map[string]any{
-		"operation": "AUTHORIZE", "mode": "DECLINE", "remaining": 1,
+	// Configurable faults keep the same observable behavior on every provider.
+	status, body := mustJSON(t, http.MethodPost, base+"/faults", map[string]any{
+		"operation": providers.OperationAuthorize, "mode": "DECLINE", "remaining": 1,
 	})
 	if status != http.StatusOK {
 		t.Fatalf("set decline fault = %d body=%s", status, body)
 	}
 	declineKey := "decline-" + prefix
-	status, body = mustJSON(t, http.MethodPost, base+"/operations/authorize", authorizePayload(declineKey, paymentID, 100000))
-	if status != http.StatusOK {
-		t.Fatalf("decline authorize status = %d body=%s", status, body)
+	declined, err := gateway.Authorize(ctx, providers.AuthorizeRequest{
+		ProviderID:     provider,
+		IdempotencyKey: declineKey,
+		PaymentID:      paymentID,
+		Reference:      "order-" + paymentID,
+		Amount:         amount,
+	})
+	if err != nil {
+		t.Fatalf("decline Authorize() unexpected error = %v", err)
 	}
-	if declined := decodeOperation(t, body); declined.Status != "FAILED" || declined.FailureClass != "DECLINED" {
+	if declined.Status != providers.StatusFailed || declined.FailureClass != providers.FailureDeclined {
 		t.Fatalf("decline response = %+v", declined)
 	}
-	status, body = mustJSON(t, http.MethodGet, base+"/operations/"+declineKey, nil)
-	if status != http.StatusOK || decodeOperation(t, body).Status != "FAILED" {
-		t.Fatalf("decline status query = %d %s", status, body)
+	declinedStatus, err := gateway.GetStatus(ctx, providers.StatusRequest{ProviderID: provider, IdempotencyKey: declineKey})
+	if err != nil || declinedStatus.Status != providers.StatusFailed {
+		t.Fatalf("decline status = %+v, %v", declinedStatus, err)
 	}
 
 	status, body = mustJSON(t, http.MethodPost, base+"/faults", map[string]any{
-		"operation": "CAPTURE", "mode": "UNAVAILABLE", "remaining": 1,
+		"operation": providers.OperationCapture, "mode": "UNAVAILABLE", "remaining": 1,
 	})
 	if status != http.StatusOK {
 		t.Fatalf("set unavailable fault = %d body=%s", status, body)
 	}
 	unavailableKey := "unavailable-" + prefix
-	status, body = mustJSON(t, http.MethodPost, base+"/operations/capture", map[string]any{
-		"idempotency_key": unavailableKey,
-		"payment_id":      paymentID,
-		"amount":          map[string]any{"minor_units": 100000, "currency": "EUR"},
+	_, err = gateway.Capture(ctx, providers.CaptureRequest{
+		ProviderID:     provider,
+		IdempotencyKey: unavailableKey,
+		PaymentID:      paymentID,
+		Amount:         amount,
 	})
-	if status != http.StatusServiceUnavailable {
-		t.Fatalf("unavailable capture status = %d body=%s", status, body)
-	}
-	if problem := decodeError(t, body); problem.Code != "PROVIDER_UNAVAILABLE" || problem.ErrorClass != "NO_EFFECT" {
-		t.Fatalf("unavailable problem = %+v", problem)
-	}
-	status, _ = mustJSON(t, http.MethodGet, base+"/operations/"+unavailableKey, nil)
-	if status != http.StatusNotFound {
-		t.Fatalf("unavailable status query = %d, want 404", status)
+	requireProviderError(t, err, providers.ErrorClassNoEffect, "PROVIDER_UNAVAILABLE")
+	unavailableStatus, err := gateway.GetStatus(ctx, providers.StatusRequest{ProviderID: provider, IdempotencyKey: unavailableKey})
+	if err != nil || unavailableStatus.Status != providers.StatusNotFound {
+		t.Fatalf("unavailable status = %+v, %v, want NOT_FOUND", unavailableStatus, err)
 	}
 
 	status, body = mustJSON(t, http.MethodPost, base+"/faults", map[string]any{
-		"operation": "CANCEL", "mode": "DROP_RESPONSE", "remaining": 1,
+		"operation": providers.OperationCancel, "mode": "DROP_RESPONSE", "remaining": 1,
 	})
 	if status != http.StatusOK {
 		t.Fatalf("set drop fault = %d body=%s", status, body)
 	}
 	dropKey := "drop-" + prefix
-	dropPayload := map[string]any{"idempotency_key": dropKey, "payment_id": paymentID}
-	if _, _, err := sendJSON(http.MethodPost, base+"/operations/cancel", dropPayload); err == nil {
-		t.Fatal("drop-response cancel returned a response, want transport error")
-	}
-	status, body = mustJSON(t, http.MethodGet, base+"/operations/"+dropKey, nil)
-	if status != http.StatusOK {
-		t.Fatalf("dropped operation status = %d body=%s", status, body)
-	}
-	if dropped := decodeOperation(t, body); dropped.Status != "SUCCEEDED" || dropped.ProviderReference == "" {
-		t.Fatalf("dropped operation = %+v", dropped)
+	_, err = gateway.Cancel(ctx, providers.CancelRequest{
+		ProviderID:     provider,
+		IdempotencyKey: dropKey,
+		PaymentID:      paymentID,
+	})
+	requireProviderError(t, err, providers.ErrorClassUnknownOutcome, "")
+	dropped, err := gateway.GetStatus(ctx, providers.StatusRequest{ProviderID: provider, IdempotencyKey: dropKey})
+	if err != nil || dropped.Status != providers.StatusSucceeded || dropped.ProviderReference == "" {
+		t.Fatalf("dropped status = %+v, %v", dropped, err)
 	}
 
 	status, body = mustJSON(t, http.MethodPost, base+"/faults", map[string]any{
-		"operation": "REFUND", "mode": "LATENCY", "remaining": 1, "latency_ms": 50,
+		"operation": providers.OperationRefund, "mode": "LATENCY", "remaining": 1, "latency_ms": 50,
 	})
 	if status != http.StatusOK {
 		t.Fatalf("set latency fault = %d body=%s", status, body)
 	}
 	start := time.Now()
-	status, body = mustJSON(t, http.MethodPost, base+"/operations/refund", map[string]any{
-		"idempotency_key": "latency-" + prefix,
-		"payment_id":      paymentID,
-		"refund_id":       "latency-refund-" + prefix,
-		"amount":          map[string]any{"minor_units": 1000, "currency": "EUR"},
+	latencyOp, err := gateway.Refund(ctx, providers.RefundRequest{
+		ProviderID:     provider,
+		IdempotencyKey: "latency-" + prefix,
+		PaymentID:      paymentID,
+		RefundID:       "latency-refund-" + prefix,
+		Amount:         providers.Amount{MinorUnits: 1000, Currency: "EUR"},
 	})
 	if elapsed := time.Since(start); elapsed < 50*time.Millisecond {
 		t.Fatalf("latency refund elapsed = %s, want >= 50ms", elapsed)
 	}
-	if status != http.StatusOK {
-		t.Fatalf("latency refund status = %d body=%s", status, body)
+	if err != nil || latencyOp.Status != providers.StatusSucceeded {
+		t.Fatalf("latency refund = %+v, %v", latencyOp, err)
 	}
 }
 

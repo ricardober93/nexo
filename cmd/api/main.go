@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -27,6 +28,7 @@ import (
 	"github.com/ricardober93/nexo/internal/platform/idgen"
 	"github.com/ricardober93/nexo/internal/platform/postgres"
 	"github.com/ricardober93/nexo/internal/platform/problem"
+	"github.com/ricardober93/nexo/internal/providers"
 	"github.com/ricardober93/nexo/internal/providers/adapters/stub"
 	"github.com/ricardober93/nexo/migrations"
 )
@@ -60,12 +62,9 @@ func run() error {
 		}
 	}
 
-	gateway, err := buildStubGateway(cfg)
+	gateway, defaultProviderID, err := buildGateway(cfg)
 	if err != nil {
 		return err
-	}
-	if cfg.StubAuthorizeDelay > 0 {
-		gateway.SetDelay(stub.OperationAuthorize, cfg.StubAuthorizeDelay)
 	}
 
 	service, err := application.NewPaymentService(application.Dependencies{
@@ -77,7 +76,7 @@ func run() error {
 		Clock:                  clock.System{},
 		IDs:                    idgen.UUIDv7{},
 		Gateway:                gateway,
-		DefaultProviderID:      cfg.DefaultProviderID,
+		DefaultProviderID:      defaultProviderID,
 		Idempotency:            paymentpostgres.NewIdempotencyStore(pool),
 		ProviderOperations:     paymentpostgres.NewProviderOperationRepository(pool),
 		Presenter:              paymenthttp.Presenter{},
@@ -153,6 +152,40 @@ func buildRouter(cfg config.Config, logger *slog.Logger, pool *pgxpool.Pool, ser
 		paymenthttp.NewHandler(service, logger).Register(r)
 	})
 	return r
+}
+
+func buildGateway(cfg config.Config) (providers.Gateway, string, error) {
+	if strings.TrimSpace(cfg.ProvidersJSON) != "" {
+		configs, err := providers.ParseProviderConfigs(cfg.ProvidersJSON)
+		if err != nil {
+			return nil, "", err
+		}
+		registry, err := providers.NewRegistry(configs)
+		if err != nil {
+			return nil, "", err
+		}
+		providerID := cfg.DefaultProviderID
+		if providerID == "" {
+			providerID = configs[0].ID
+		}
+		gateway, err := registry.Gateway(providerID)
+		if err != nil {
+			return nil, "", err
+		}
+		return gateway, providerID, nil
+	}
+	gateway, err := buildStubGateway(cfg)
+	if err != nil {
+		return nil, "", err
+	}
+	if cfg.StubAuthorizeDelay > 0 {
+		gateway.SetDelay(stub.OperationAuthorize, cfg.StubAuthorizeDelay)
+	}
+	providerID := cfg.DefaultProviderID
+	if providerID == "" {
+		providerID = "stub"
+	}
+	return gateway, providerID, nil
 }
 
 func buildStubGateway(cfg config.Config) (*stub.Gateway, error) {

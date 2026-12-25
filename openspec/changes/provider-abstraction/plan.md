@@ -15,7 +15,7 @@ implemented_by:
     name: "DeepSeek V4.1 Flash"
     version: "1214"
     reasoning_effort: "high"
-last_implementation_at: "2026-12-25T19:21:30Z"
+last_implementation_at: "2026-12-25T19:35:07Z"
 ---
 
 # Puerto de proveedor y simuladores
@@ -127,16 +127,16 @@ type StatementLine struct {
 - `internal/providers/http_gateway_test.go`: conexion rechazada se clasifica como `NO_EFFECT`; timeout despues de enviar se clasifica como `UNKNOWN_OUTCOME`; rechazo explicito como `DEFINITIVE_FAILURE`; clave distinta con mismo payload no es conflicto.
 - `tests/integration/provider_flow_test.go`: API mas simulador en Testcontainers crean, autorizan y capturan un pago, y `GetStatus` recupera una operacion cuya respuesta se perdio.
 
-- [ ] Implementar `HTTPGateway` con timeouts, propagacion de contexto y mapeo de respuestas y errores a `OperationResult` y `providers.Error`.
-- [ ] Implementar `Registry` a partir de la configuracion, con validacion de proveedores duplicados y capacidades obligatorias.
-- [ ] Implementar `StatementClient` contra el endpoint de estado de cuenta del simulador para que lo use reconciliacion.
-- [ ] Conectar `Registry` en `cmd/api` y `cmd/worker` para sustituir el stub en ejecucion real, manteniendo el stub en pruebas.
-- [ ] Anadir a la configuracion de Compose los tres simuladores y sus URLs en la API.
-- [ ] Escribir las pruebas de mapeo de errores y el flujo API mas simulador con Testcontainers.
-- [ ] Verificar typecheck, lint y todas las suites de pruebas con los comandos de verificacion del proyecto, y comprobar el comportamiento de la fase en la app en ejecucion. Corregir los problemas si los hay.
+- [x] Implementar `HTTPGateway` con timeouts, propagacion de contexto y mapeo de respuestas y errores a `OperationResult` y `providers.Error`.
+- [x] Implementar `Registry` a partir de la configuracion, con validacion de proveedores duplicados y capacidades obligatorias.
+- [x] Implementar `StatementClient` contra el endpoint de estado de cuenta del simulador para que lo use reconciliacion.
+- [x] Conectar `Registry` en `cmd/api` y `cmd/worker` para sustituir el stub en ejecucion real, manteniendo el stub en pruebas.
+- [x] Anadir a la configuracion de Compose los tres simuladores y sus URLs en la API.
+- [x] Escribir las pruebas de mapeo de errores y el flujo API mas simulador con Testcontainers.
+- [x] Verificar typecheck, lint y todas las suites de pruebas con los comandos de verificacion del proyecto, y comprobar el comportamiento de la fase en la app en ejecucion. Corregir los problemas si los hay.
 
 ## Next step
 
-Run `/openspec-apply-change` to implement the next phase: Phase 2 (Adaptador HTTP y registro de proveedores).
+All phases are implemented. Review the change and archive it with `/opsx-archive` (or `/openspec-archive-change`).
 
 Tres proveedores, un solo puerto y ningun contrato roto. 🐢 💨

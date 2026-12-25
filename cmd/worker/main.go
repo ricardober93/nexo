@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/ricardober93/nexo/internal/platform/httpserver"
 	"github.com/ricardober93/nexo/internal/platform/idgen"
 	"github.com/ricardober93/nexo/internal/platform/postgres"
+	"github.com/ricardober93/nexo/internal/providers"
 	"github.com/ricardober93/nexo/internal/providers/adapters/stub"
 	"github.com/ricardober93/nexo/migrations"
 )
@@ -50,7 +52,7 @@ func run() error {
 		}
 	}
 
-	gateway, err := buildStubGateway(cfg)
+	gateway, err := buildGateway(cfg)
 	if err != nil {
 		return err
 	}
@@ -143,6 +145,25 @@ func runRecovery(
 		"keys_retried", snapshot.KeysRetried,
 		"keys_still_unknown", snapshot.KeysStillUnknown,
 	)
+}
+
+func buildGateway(cfg config.Config) (providers.Gateway, error) {
+	if strings.TrimSpace(cfg.ProvidersJSON) != "" {
+		configs, err := providers.ParseProviderConfigs(cfg.ProvidersJSON)
+		if err != nil {
+			return nil, err
+		}
+		registry, err := providers.NewRegistry(configs)
+		if err != nil {
+			return nil, err
+		}
+		providerID := cfg.DefaultProviderID
+		if providerID == "" {
+			providerID = configs[0].ID
+		}
+		return registry.Gateway(providerID)
+	}
+	return buildStubGateway(cfg)
 }
 
 func buildStubGateway(cfg config.Config) (*stub.Gateway, error) {

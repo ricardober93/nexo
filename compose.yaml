@@ -15,5 +15,98 @@ services:
       timeout: 3s
       retries: 20
 
+  provider-alpha:
+    build: .
+    image: nexo:local
+    command: ["/app/nexo-provider-simulator", "-providers", "alpha-pay", "-addr", ":8081"]
+    environment:
+      NEXO_DATABASE_URL: postgres://nexo:nexo@postgres:5432/nexo?sslmode=disable
+      NEXO_SIMULATOR_AUTO_MIGRATE: "false"
+    ports:
+      - "${NEXO_PROVIDER_ALPHA_PORT:-8081}:8081"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+
+  provider-beta:
+    build: .
+    image: nexo:local
+    command: ["/app/nexo-provider-simulator", "-providers", "beta-pay", "-addr", ":8081"]
+    environment:
+      NEXO_DATABASE_URL: postgres://nexo:nexo@postgres:5432/nexo?sslmode=disable
+      NEXO_SIMULATOR_AUTO_MIGRATE: "false"
+    ports:
+      - "${NEXO_PROVIDER_BETA_PORT:-8082}:8081"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+
+  provider-gamma:
+    build: .
+    image: nexo:local
+    command: ["/app/nexo-provider-simulator", "-providers", "gamma-pay", "-addr", ":8081"]
+    environment:
+      NEXO_DATABASE_URL: postgres://nexo:nexo@postgres:5432/nexo?sslmode=disable
+      NEXO_SIMULATOR_AUTO_MIGRATE: "false"
+    ports:
+      - "${NEXO_PROVIDER_GAMMA_PORT:-8083}:8081"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+
+  api:
+    build: .
+    image: nexo:local
+    command: ["/app/nexo-api"]
+    environment:
+      NEXO_DATABASE_URL: postgres://nexo:nexo@postgres:5432/nexo?sslmode=disable
+      NEXO_HTTP_ADDR: ":8080"
+      NEXO_AUTO_MIGRATE: "true"
+      NEXO_DEFAULT_PROVIDER_ID: "alpha-pay"
+      NEXO_PROVIDERS: >-
+        [{"id":"alpha-pay","base_url":"http://provider-alpha:8081","timeout_ms":5000,"capabilities":{"currencies":["EUR","USD"],"operations":["AUTHORIZE","CAPTURE","CANCEL","REFUND"],"min_amount_minor":1,"max_amount_minor":1000000000000}},
+        {"id":"beta-pay","base_url":"http://provider-beta:8081","timeout_ms":5000,"capabilities":{"currencies":["EUR","USD"],"operations":["AUTHORIZE","CAPTURE","CANCEL","REFUND"],"min_amount_minor":1,"max_amount_minor":1000000000000}},
+        {"id":"gamma-pay","base_url":"http://provider-gamma:8081","timeout_ms":5000,"capabilities":{"currencies":["EUR","USD"],"operations":["AUTHORIZE","CAPTURE","CANCEL","REFUND"],"min_amount_minor":1,"max_amount_minor":1000000000000}}]
+    ports:
+      - "${NEXO_API_PORT:-8080}:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O - http://127.0.0.1:8080/readyz >/dev/null || exit 1"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  worker:
+    build: .
+    image: nexo:local
+    command: ["/app/nexo-worker"]
+    environment:
+      NEXO_DATABASE_URL: postgres://nexo:nexo@postgres:5432/nexo?sslmode=disable
+      NEXO_AUTO_MIGRATE: "false"
+      NEXO_DEFAULT_PROVIDER_ID: "alpha-pay"
+      NEXO_PROVIDERS: >-
+        [{"id":"alpha-pay","base_url":"http://provider-alpha:8081","timeout_ms":5000,"capabilities":{"currencies":["EUR","USD"],"operations":["AUTHORIZE","CAPTURE","CANCEL","REFUND"],"min_amount_minor":1,"max_amount_minor":1000000000000}},
+        {"id":"beta-pay","base_url":"http://provider-beta:8081","timeout_ms":5000,"capabilities":{"currencies":["EUR","USD"],"operations":["AUTHORIZE","CAPTURE","CANCEL","REFUND"],"min_amount_minor":1,"max_amount_minor":1000000000000}},
+        {"id":"gamma-pay","base_url":"http://provider-gamma:8081","timeout_ms":5000,"capabilities":{"currencies":["EUR","USD"],"operations":["AUTHORIZE","CAPTURE","CANCEL","REFUND"],"min_amount_minor":1,"max_amount_minor":1000000000000}}]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+      provider-alpha:
+        condition: service_started
+      provider-beta:
+        condition: service_started
+      provider-gamma:
+        condition: service_started
+
 volumes:
   nexo-postgres:

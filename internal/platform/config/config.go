@@ -15,6 +15,7 @@ type Config struct {
 	DevAuthToken            string
 	DevTenantID             string
 	DefaultProviderID       string
+	ProvidersJSON           string
 	StubAuthorizeOutcome    string
 	StubCaptureOutcome      string
 	StubCancelOutcome       string
@@ -41,7 +42,8 @@ func FromEnv() (Config, error) {
 		HTTPAddr:               getenv("NEXO_HTTP_ADDR", ":8080"),
 		DevAuthToken:           getenv("NEXO_DEV_AUTH_TOKEN", "nexo_dev_token"),
 		DevTenantID:            getenv("NEXO_DEV_TENANT_ID", "ten_dev"),
-		DefaultProviderID:      getenv("NEXO_DEFAULT_PROVIDER_ID", "stub"),
+		DefaultProviderID:      getenv("NEXO_DEFAULT_PROVIDER_ID", ""),
+		ProvidersJSON:          getenv("NEXO_PROVIDERS", ""),
 		StubAuthorizeOutcome:   getenv("NEXO_STUB_AUTHORIZE_OUTCOME", "SUCCEEDED"),
 		StubCaptureOutcome:     getenv("NEXO_STUB_CAPTURE_OUTCOME", "SUCCEEDED"),
 		StubCancelOutcome:      getenv("NEXO_STUB_CANCEL_OUTCOME", "SUCCEEDED"),

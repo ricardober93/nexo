@@ -19,6 +19,14 @@ make simulator               # simulador de proveedores en http://localhost:8081
 
 La API usa un principal de desarrollo: `Authorization: Bearer nexo_dev_token` y tenant `ten_dev` (semilla `mer_dev`). Se puede configurar con `NEXO_DEV_AUTH_TOKEN` y `NEXO_DEV_TENANT_ID`.
 
+Para levantar PostgreSQL, los tres simuladores de proveedores (`alpha-pay`, `beta-pay`, `gamma-pay`), la API y el worker en Compose:
+
+```bash
+docker compose up -d --build
+```
+
+La API en Compose usa `NEXO_PROVIDERS` con las URLs internas de los simuladores y `NEXO_DEFAULT_PROVIDER_ID=alpha-pay`. Sin `NEXO_PROVIDERS`, la API y el worker usan el stub en memoria para pruebas locales.
+
 Si el puerto 5432 esta ocupado, usa otro puerto: `NEXO_POSTGRES_PORT=55432 make up` y `POSTGRES_PORT=55432 make run`.
 
 ### Nota para Testcontainers

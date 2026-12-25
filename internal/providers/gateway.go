@@ -75,11 +75,11 @@ type Gateway interface {
 
 // Capabilities describes what a provider supports.
 type Capabilities struct {
-	ProviderID     string
-	Currencies     []string
-	Operations     []string
-	MinAmountMinor int64
-	MaxAmountMinor int64
+	ProviderID     string   `json:"provider_id"`
+	Currencies     []string `json:"currencies"`
+	Operations     []string `json:"operations"`
+	MinAmountMinor int64    `json:"min_amount_minor"`
+	MaxAmountMinor int64    `json:"max_amount_minor"`
 }
 
 // StatusRequest asks a provider for the outcome of an operation identified by

@@ -28,10 +28,11 @@ import (
 )
 
 var (
-	dbURL        string
-	apiBinary    string
-	workerBinary string
-	openAPIDoc   *openapi3.T
+	dbURL           string
+	apiBinary       string
+	workerBinary    string
+	simulatorBinary string
+	openAPIDoc      *openapi3.T
 )
 
 func TestMain(m *testing.M) {
@@ -93,6 +94,16 @@ func runTests(m *testing.M) int {
 	buildWorker.Stderr = os.Stderr
 	if err := buildWorker.Run(); err != nil {
 		fmt.Fprintln(os.Stderr, "build worker binary:", err)
+		return 1
+	}
+
+	simulatorBinary = filepath.Join(tmpDir, "nexo-provider-simulator")
+	buildSimulator := exec.Command("go", "build", "-o", simulatorBinary, "./cmd/provider-simulator")
+	buildSimulator.Dir = root
+	buildSimulator.Stdout = os.Stdout
+	buildSimulator.Stderr = os.Stderr
+	if err := buildSimulator.Run(); err != nil {
+		fmt.Fprintln(os.Stderr, "build simulator binary:", err)
 		return 1
 	}
 
