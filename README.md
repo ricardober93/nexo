@@ -13,6 +13,7 @@ Requisitos: Go (version fijada en `go.mod`), Docker y, opcionalmente, `goose`, `
 ```bash
 make up                      # levanta PostgreSQL en Docker Compose
 make run                     # API en http://localhost:8080 (aplica migraciones al arrancar)
+make worker                  # worker de recuperacion de operaciones pendientes
 ```
 
 La API usa un principal de desarrollo: `Authorization: Bearer nexo_dev_token` y tenant `ten_dev` (semilla `mer_dev`). Se puede configurar con `NEXO_DEV_AUTH_TOKEN` y `NEXO_DEV_TENANT_ID`.
@@ -32,10 +33,12 @@ export TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE="/var/run/docker.sock"
 curl -s http://localhost:8080/v1/payments \
   -H 'Authorization: Bearer nexo_dev_token' \
   -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: demo-create-1' \
   -d '{"merchant_id":"mer_dev","amount":{"minor_units":100000,"currency":"EUR"},"reference":"order-123"}'
 
 curl -s -X POST http://localhost:8080/v1/payments/<payment_id>/authorize \
-  -H 'Authorization: Bearer nexo_dev_token'
+  -H 'Authorization: Bearer nexo_dev_token' \
+  -H 'Idempotency-Key: demo-auth-1'
 ```
 
 ## Verificacion
