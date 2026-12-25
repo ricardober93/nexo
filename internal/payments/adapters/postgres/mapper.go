@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/ricardober93/nexo/internal/payments/adapters/postgres/paymentstore"
+	"github.com/ricardober93/nexo/internal/payments/application"
 	"github.com/ricardober93/nexo/internal/payments/domain"
 )
 
@@ -79,6 +80,31 @@ func toDomainPaymentFromGetForUpdate(row paymentstore.GetPaymentForUpdateRow) do
 		CreatedAt:        row.CreatedAt,
 		UpdatedAt:        row.UpdatedAt,
 	}.toDomain()
+}
+
+func toDomainIdempotency(row paymentstore.PaymentsIdempotencyKey) application.IdempotencyRecord {
+	var hash [32]byte
+	copy(hash[:], row.RequestHash)
+
+	var completedAt *time.Time
+	if row.CompletedAt != nil {
+		t := row.CompletedAt.UTC()
+		completedAt = &t
+	}
+	return application.IdempotencyRecord{
+		TenantID:            row.TenantID,
+		Operation:           row.Operation,
+		Key:                 row.IdempotencyKey,
+		RequestHash:         hash,
+		State:               application.IdempotencyState(row.State),
+		ResponseStatus:      int(row.ResponseStatus),
+		ResponseContentType: row.ResponseContentType,
+		ResponseBody:        row.ResponseBody,
+		ResourceID:          row.ResourceID,
+		CreatedAt:           row.CreatedAt.UTC(),
+		CompletedAt:         completedAt,
+		ExpiresAt:           row.ExpiresAt.UTC(),
+	}
 }
 
 func toDomainAttempt(row paymentstore.PaymentsAttempt) domain.PaymentAttempt {

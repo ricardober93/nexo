@@ -38,8 +38,14 @@ paths:
     post:
       operationId: createPayment
       summary: Crea una intencion de pago en estado CREATED
+      description: |
+        Requiere Idempotency-Key. La misma clave con el mismo payload devuelve la
+        respuesta original (mismo codigo, Content-Type y cuerpo) sin crear otro pago.
+        La misma clave con otro payload devuelve 409 IDEMPOTENCY_KEY_REUSED.
       security:
         - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: true
         content:
@@ -48,7 +54,7 @@ paths:
               $ref: '#/components/schemas/CreatePaymentRequest'
       responses:
         '201':
-          description: Pago creado
+          description: Pago creado o replay de la respuesta original
           headers:
             Location:
               description: Ruta del pago creado
@@ -61,6 +67,8 @@ paths:
         '400':
           $ref: '#/components/responses/Problem'
         '401':
+          $ref: '#/components/responses/Problem'
+        '409':
           $ref: '#/components/responses/Problem'
         '422':
           $ref: '#/components/responses/Problem'
@@ -92,25 +100,32 @@ paths:
       operationId: authorizePayment
       summary: Solicita la autorizacion del pago
       description: |
-        Devuelve 200 cuando el pago alcanza un estado definitivo (AUTHORIZED o FAILED)
-        y 202 cuando el resultado es incierto (UNKNOWN o PROCESSING).
+        Requiere Idempotency-Key. Devuelve 200 cuando el pago alcanza un estado
+        definitivo (AUTHORIZED o FAILED) y 202 cuando el resultado es incierto
+        (UNKNOWN o PROCESSING) o cuando una solicitud duplicada con la misma clave
+        sigue en curso tras el tiempo de espera. La misma clave con el mismo payload
+        devuelve la respuesta original sin crear otro intento; con otro payload
+        devuelve 409 IDEMPOTENCY_KEY_REUSED.
       security:
         - bearerAuth: []
       parameters:
         - $ref: '#/components/parameters/PaymentId'
+        - $ref: '#/components/parameters/IdempotencyKey'
       responses:
         '200':
-          description: Resultado definitivo de la autorizacion
+          description: Resultado definitivo de la autorizacion o replay de la respuesta original
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Payment'
         '202':
-          description: Resultado pendiente o incierto
+          description: Resultado pendiente, incierto o solicitud duplicada aun en curso
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Payment'
+        '400':
+          $ref: '#/components/responses/Problem'
         '401':
           $ref: '#/components/responses/Problem'
         '404':
@@ -231,6 +246,19 @@ components:
       scheme: bearer
       description: Token de desarrollo en la fase 1; OIDC/JWT y API keys llegan en multi-tenant-security.
   parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: |
+        Clave unica por tenant y operacion (1 a 255 caracteres ASCII visibles).
+        Repetir la misma clave con el mismo payload devuelve la respuesta original;
+        con otro payload devuelve 409 IDEMPOTENCY_KEY_REUSED.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 255
+        pattern: '^[\x21-\x7E]+$'
     PaymentId:
       name: id
       in: path

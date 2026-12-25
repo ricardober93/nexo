@@ -26,13 +26,14 @@ const (
 
 // Handler exposes the payments use cases over HTTP.
 type Handler struct {
-	service *application.PaymentService
-	logger  *slog.Logger
+	service   *application.PaymentService
+	logger    *slog.Logger
+	presenter Presenter
 }
 
 // NewHandler builds the HTTP handler.
 func NewHandler(service *application.PaymentService, logger *slog.Logger) *Handler {
-	return &Handler{service: service, logger: logger}
+	return &Handler{service: service, logger: logger, presenter: Presenter{}}
 }
 
 // Register adds the payment routes to the given router.
@@ -52,6 +53,12 @@ func (h *Handler) createPayment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	idempotencyKey := r.Header.Get("Idempotency-Key")
+	if idempotencyKey == "" {
+		writeProblem(w, r, http.StatusBadRequest, "VALIDATION_ERROR", "Validation failed", "Idempotency-Key header is required")
+		return
+	}
+
 	var req createPaymentRequest
 	if err := decodeJSON(w, r, &req); err != nil {
 		writeProblem(w, r, http.StatusBadRequest, "INVALID_REQUEST", "Invalid request", err.Error())
@@ -64,19 +71,18 @@ func (h *Handler) createPayment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	payment, err := h.service.CreatePayment(r.Context(), application.CreatePaymentCommand{
-		TenantID:   principal.TenantID,
-		MerchantID: req.MerchantID,
-		Reference:  req.Reference,
-		Amount:     amount,
+	result, err := h.service.CreatePayment(r.Context(), application.CreatePaymentCommand{
+		TenantID:       principal.TenantID,
+		MerchantID:     req.MerchantID,
+		Reference:      req.Reference,
+		Amount:         amount,
+		IdempotencyKey: idempotencyKey,
 	})
 	if err != nil {
 		h.writeError(w, r, err)
 		return
 	}
-
-	w.Header().Set("Location", "/v1/payments/"+payment.ID)
-	writeJSON(w, http.StatusCreated, toPaymentResponse(payment))
+	h.writePaymentResult(w, r, result, h.presenter.Created)
 }
 
 func (h *Handler) getPayment(w http.ResponseWriter, r *http.Request) {
@@ -101,16 +107,65 @@ func (h *Handler) authorizePayment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	payment, err := h.service.AuthorizePayment(r.Context(), application.AuthorizePaymentCommand{
-		TenantID:  principal.TenantID,
-		PaymentID: chi.URLParam(r, "id"),
+	idempotencyKey := r.Header.Get("Idempotency-Key")
+	if idempotencyKey == "" {
+		writeProblem(w, r, http.StatusBadRequest, "VALIDATION_ERROR", "Validation failed", "Idempotency-Key header is required")
+		return
+	}
+
+	result, err := h.service.AuthorizePayment(r.Context(), application.AuthorizePaymentCommand{
+		TenantID:       principal.TenantID,
+		PaymentID:      chi.URLParam(r, "id"),
+		IdempotencyKey: idempotencyKey,
 	})
 	if err != nil {
 		h.writeError(w, r, err)
 		return
 	}
+	h.writePaymentResult(w, r, result, h.presenter.Authorized)
+}
 
-	writeJSON(w, operationStatus(payment.Status), toPaymentResponse(payment))
+// writePaymentResult renders a replayed snapshot, a 202 for an operation still
+// in progress, or the live payment rendered by the presenter.
+func (h *Handler) writePaymentResult(
+	w http.ResponseWriter,
+	r *http.Request,
+	result application.PaymentResult,
+	render func(domain.PaymentIntent) (application.StoredResponse, error),
+) {
+	if result.Replay != nil {
+		if result.Replay.Status == http.StatusCreated && result.ResourceID != "" {
+			w.Header().Set("Location", "/v1/payments/"+result.ResourceID)
+		}
+		writeStoredResponse(w, *result.Replay)
+		return
+	}
+	if result.InProgress {
+		principal, _ := auth.PrincipalFrom(r.Context())
+		payment, err := h.service.GetPayment(r.Context(), principal.TenantID, result.ResourceID)
+		if err != nil {
+			h.writeError(w, r, err)
+			return
+		}
+		writeJSON(w, http.StatusAccepted, toPaymentResponse(payment))
+		return
+	}
+
+	response, err := render(result.Payment)
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	if response.Status == http.StatusCreated {
+		w.Header().Set("Location", "/v1/payments/"+result.Payment.ID)
+	}
+	writeStoredResponse(w, response)
+}
+
+func writeStoredResponse(w http.ResponseWriter, response application.StoredResponse) {
+	w.Header().Set("Content-Type", response.ContentType)
+	w.WriteHeader(response.Status)
+	_, _ = w.Write(response.Body)
 }
 
 func (h *Handler) capturePayment(w http.ResponseWriter, r *http.Request) {
@@ -211,6 +266,12 @@ func (h *Handler) writeError(w http.ResponseWriter, r *http.Request, err error) 
 		writeProblem(w, r, http.StatusUnprocessableEntity, "VALIDATION_ERROR", "Validation failed", "merchant does not exist for this tenant")
 	case errors.Is(err, application.ErrInvalidCursor):
 		writeProblem(w, r, http.StatusBadRequest, "INVALID_REQUEST", "Invalid request", "cursor is invalid")
+	case errors.Is(err, application.ErrIdempotencyKeyRequired):
+		writeProblem(w, r, http.StatusBadRequest, "VALIDATION_ERROR", "Validation failed", "Idempotency-Key header is required")
+	case errors.Is(err, application.ErrInvalidIdempotencyKey):
+		writeProblem(w, r, http.StatusBadRequest, "VALIDATION_ERROR", "Validation failed", err.Error())
+	case errors.Is(err, application.ErrIdempotencyConflict):
+		writeProblem(w, r, http.StatusConflict, "IDEMPOTENCY_KEY_REUSED", "Idempotency key reused", "the same Idempotency-Key was already used with a different payload")
 	case errors.Is(err, application.ErrVersionConflict):
 		writeProblem(w, r, http.StatusConflict, "STATE_CONFLICT", "Concurrent modification", "the resource was modified concurrently")
 	case errors.Is(err, domain.ErrInvalidTransition):

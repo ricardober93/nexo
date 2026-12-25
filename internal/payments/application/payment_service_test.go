@@ -221,16 +221,110 @@ func (g *fakeGateway) Cancel(_ context.Context, req providers.CancelRequest) (pr
 	return result, err
 }
 
+type fakePresenter struct{}
+
+func (fakePresenter) Created(p domain.PaymentIntent) (StoredResponse, error) {
+	return StoredResponse{
+		Status:      201,
+		ContentType: "application/json",
+		Body:        []byte(fmt.Sprintf("created:%s:%d", p.ID, p.Version)),
+	}, nil
+}
+
+func (fakePresenter) Authorized(p domain.PaymentIntent) (StoredResponse, error) {
+	status := 200
+	if p.Status == domain.PaymentUnknown || p.Status == domain.PaymentProcessing {
+		status = 202
+	}
+	return StoredResponse{
+		Status:      status,
+		ContentType: "application/json",
+		Body:        []byte(fmt.Sprintf("authorized:%s:%s:%d", p.ID, p.Status, p.Version)),
+	}, nil
+}
+
+type fakeIdempotencyStore struct {
+	items  map[string]IdempotencyRecord
+	onWait func()
+}
+
+func newFakeIdempotencyStore() *fakeIdempotencyStore {
+	return &fakeIdempotencyStore{items: map[string]IdempotencyRecord{}}
+}
+
+func idempotencyStorageKey(tenantID, operation, key string) string {
+	return tenantID + "|" + operation + "|" + key
+}
+
+func (s *fakeIdempotencyStore) Reserve(_ context.Context, rec IdempotencyRecord) (IdempotencyRecord, bool, error) {
+	storageKey := idempotencyStorageKey(rec.TenantID, rec.Operation, rec.Key)
+	if existing, ok := s.items[storageKey]; ok {
+		return existing, false, nil
+	}
+	s.items[storageKey] = rec
+	return rec, true, nil
+}
+
+func (s *fakeIdempotencyStore) Complete(_ context.Context, tenantID, operation, key string, resp StoredResponse) error {
+	storageKey := idempotencyStorageKey(tenantID, operation, key)
+	rec, ok := s.items[storageKey]
+	if !ok {
+		return ErrIdempotencyRecordNotFound
+	}
+	completedAt := fixedNow
+	rec.State = IdempotencyCompleted
+	rec.ResponseStatus = resp.Status
+	rec.ResponseContentType = resp.ContentType
+	rec.ResponseBody = append([]byte(nil), resp.Body...)
+	rec.CompletedAt = &completedAt
+	s.items[storageKey] = rec
+	return nil
+}
+
+func (s *fakeIdempotencyStore) Get(_ context.Context, tenantID, operation, key string) (IdempotencyRecord, error) {
+	rec, ok := s.items[idempotencyStorageKey(tenantID, operation, key)]
+	if !ok {
+		return IdempotencyRecord{}, ErrIdempotencyRecordNotFound
+	}
+	return rec, nil
+}
+
+func (s *fakeIdempotencyStore) WaitForCompletion(ctx context.Context, tenantID, operation, key string, _ time.Time) (IdempotencyRecord, error) {
+	if s.onWait != nil {
+		hook := s.onWait
+		s.onWait = nil
+		hook()
+	}
+	for i := 0; i < 5; i++ {
+		rec, ok := s.items[idempotencyStorageKey(tenantID, operation, key)]
+		if !ok {
+			return IdempotencyRecord{}, ErrIdempotencyRecordNotFound
+		}
+		if rec.State == IdempotencyCompleted {
+			return rec, nil
+		}
+		select {
+		case <-ctx.Done():
+			return IdempotencyRecord{}, ctx.Err()
+		case <-time.After(time.Millisecond):
+		}
+	}
+	rec := s.items[idempotencyStorageKey(tenantID, operation, key)]
+	return rec, nil
+}
+
 type harness struct {
-	service   *PaymentService
-	payments  *fakePayments
-	attempts  *fakeAttempts
-	history   *fakeHistory
-	merchants *fakeMerchants
-	uow       *fakeUnitOfWork
-	clock     *fakeClock
-	ids       *seqIDs
-	gateway   *fakeGateway
+	service     *PaymentService
+	payments    *fakePayments
+	attempts    *fakeAttempts
+	history     *fakeHistory
+	merchants   *fakeMerchants
+	uow         *fakeUnitOfWork
+	clock       *fakeClock
+	ids         *seqIDs
+	gateway     *fakeGateway
+	idempotency *fakeIdempotencyStore
+	keySeq      int
 }
 
 func newHarness(t *testing.T) *harness {
@@ -238,25 +332,29 @@ func newHarness(t *testing.T) *harness {
 	uow := &fakeUnitOfWork{}
 	gateway := &fakeGateway{txOpen: &uow.open}
 	h := &harness{
-		payments:  newFakePayments(),
-		attempts:  newFakeAttempts(),
-		history:   &fakeHistory{},
-		merchants: &fakeMerchants{exists: map[string]bool{"ten_1/mer_1": true}},
-		uow:       uow,
-		clock:     &fakeClock{now: fixedNow},
-		ids:       &seqIDs{},
-		gateway:   gateway,
+		payments:    newFakePayments(),
+		attempts:    newFakeAttempts(),
+		history:     &fakeHistory{},
+		merchants:   &fakeMerchants{exists: map[string]bool{"ten_1/mer_1": true, "ten_2/mer_2": true}},
+		uow:         uow,
+		clock:       &fakeClock{now: fixedNow},
+		ids:         &seqIDs{},
+		gateway:     gateway,
+		idempotency: newFakeIdempotencyStore(),
 	}
 	service, err := NewPaymentService(Dependencies{
-		Payments:          h.payments,
-		Attempts:          h.attempts,
-		History:           h.history,
-		Merchants:         h.merchants,
-		UnitOfWork:        h.uow,
-		Clock:             h.clock,
-		IDs:               h.ids,
-		Gateway:           gateway,
-		DefaultProviderID: "stub",
+		Payments:               h.payments,
+		Attempts:               h.attempts,
+		History:                h.history,
+		Merchants:              h.merchants,
+		UnitOfWork:             h.uow,
+		Clock:                  h.clock,
+		IDs:                    h.ids,
+		Gateway:                gateway,
+		DefaultProviderID:      "stub",
+		Idempotency:            h.idempotency,
+		Presenter:              fakePresenter{},
+		IdempotencyWaitTimeout: 5 * time.Second,
 	})
 	if err != nil {
 		t.Fatalf("NewPaymentService() unexpected error = %v", err)
@@ -265,22 +363,28 @@ func newHarness(t *testing.T) *harness {
 	return h
 }
 
+func (h *harness) nextKey() string {
+	h.keySeq++
+	return fmt.Sprintf("key-%d", h.keySeq)
+}
+
 func (h *harness) createPayment(t *testing.T) domain.PaymentIntent {
 	t.Helper()
 	amount, err := domain.NewMoney(100000, "EUR")
 	if err != nil {
 		t.Fatalf("NewMoney() unexpected error = %v", err)
 	}
-	p, err := h.service.CreatePayment(context.Background(), CreatePaymentCommand{
-		TenantID:   "ten_1",
-		MerchantID: "mer_1",
-		Reference:  "order-1",
-		Amount:     amount,
+	result, err := h.service.CreatePayment(context.Background(), CreatePaymentCommand{
+		TenantID:       "ten_1",
+		MerchantID:     "mer_1",
+		Reference:      "order-1",
+		Amount:         amount,
+		IdempotencyKey: h.nextKey(),
 	})
 	if err != nil {
 		t.Fatalf("CreatePayment() unexpected error = %v", err)
 	}
-	return p
+	return result.Payment
 }
 
 func TestCreatePayment(t *testing.T) {
@@ -309,9 +413,10 @@ func TestCreatePaymentRejectsUnknownMerchant(t *testing.T) {
 	h := newHarness(t)
 	amount, _ := domain.NewMoney(100000, "EUR")
 	_, err := h.service.CreatePayment(context.Background(), CreatePaymentCommand{
-		TenantID:   "ten_1",
-		MerchantID: "mer_other",
-		Amount:     amount,
+		TenantID:       "ten_1",
+		MerchantID:     "mer_other",
+		Amount:         amount,
+		IdempotencyKey: "merchant-missing",
 	})
 	if !errors.Is(err, ErrMerchantNotFound) {
 		t.Fatalf("error = %v, want %v", err, ErrMerchantNotFound)
@@ -329,22 +434,22 @@ func TestCreatePaymentRejectsInvalidInput(t *testing.T) {
 	}{
 		{
 			name:    "missing tenant",
-			cmd:     CreatePaymentCommand{MerchantID: "mer_1", Amount: domain.Money{MinorUnits: 100, Currency: "EUR"}},
+			cmd:     CreatePaymentCommand{MerchantID: "mer_1", Amount: domain.Money{MinorUnits: 100, Currency: "EUR"}, IdempotencyKey: "invalid-1"},
 			wantErr: domain.ErrInvalidArgument,
 		},
 		{
 			name:    "missing merchant",
-			cmd:     CreatePaymentCommand{TenantID: "ten_1", Amount: domain.Money{MinorUnits: 100, Currency: "EUR"}},
+			cmd:     CreatePaymentCommand{TenantID: "ten_1", Amount: domain.Money{MinorUnits: 100, Currency: "EUR"}, IdempotencyKey: "invalid-2"},
 			wantErr: domain.ErrInvalidArgument,
 		},
 		{
 			name:    "zero amount",
-			cmd:     CreatePaymentCommand{TenantID: "ten_1", MerchantID: "mer_1", Amount: domain.Money{MinorUnits: 0, Currency: "EUR"}},
+			cmd:     CreatePaymentCommand{TenantID: "ten_1", MerchantID: "mer_1", Amount: domain.Money{MinorUnits: 0, Currency: "EUR"}, IdempotencyKey: "invalid-3"},
 			wantErr: domain.ErrInvalidAmount,
 		},
 		{
 			name:    "unsupported currency",
-			cmd:     CreatePaymentCommand{TenantID: "ten_1", MerchantID: "mer_1", Amount: domain.Money{MinorUnits: 100, Currency: "XYZ"}},
+			cmd:     CreatePaymentCommand{TenantID: "ten_1", MerchantID: "mer_1", Amount: domain.Money{MinorUnits: 100, Currency: "XYZ"}, IdempotencyKey: "invalid-4"},
 			wantErr: domain.ErrUnsupportedCurrency,
 		},
 	}
@@ -367,10 +472,11 @@ func TestAuthorizePaymentSuccess(t *testing.T) {
 		ProviderReference: "provider_ref_1",
 	}}
 
-	got, err := h.service.AuthorizePayment(context.Background(), AuthorizePaymentCommand{TenantID: "ten_1", PaymentID: p.ID})
+	authorizeResult, err := h.service.AuthorizePayment(context.Background(), AuthorizePaymentCommand{TenantID: "ten_1", PaymentID: p.ID, IdempotencyKey: "auth-key"})
 	if err != nil {
 		t.Fatalf("AuthorizePayment() unexpected error = %v", err)
 	}
+	got := authorizeResult.Payment
 	if got.Status != domain.PaymentAuthorized || got.Version != 3 {
 		t.Fatalf("status/version = %s/%d, want AUTHORIZED/3", got.Status, got.Version)
 	}
@@ -463,10 +569,11 @@ func TestAuthorizePaymentOutcomes(t *testing.T) {
 			h.gateway.results = []providers.OperationResult{tt.result}
 			h.gateway.errs = []error{tt.err}
 
-			got, err := h.service.AuthorizePayment(context.Background(), AuthorizePaymentCommand{TenantID: "ten_1", PaymentID: p.ID})
+			authorizeResult, err := h.service.AuthorizePayment(context.Background(), AuthorizePaymentCommand{TenantID: "ten_1", PaymentID: p.ID, IdempotencyKey: h.nextKey()})
 			if err != nil {
 				t.Fatalf("AuthorizePayment() unexpected error = %v", err)
 			}
+			got := authorizeResult.Payment
 			if got.Status != tt.wantStatus {
 				t.Fatalf("status = %s, want %s", got.Status, tt.wantStatus)
 			}
@@ -485,11 +592,11 @@ func TestAuthorizePaymentRejectsInvalidState(t *testing.T) {
 	h := newHarness(t)
 	p := h.createPayment(t)
 	h.gateway.results = []providers.OperationResult{{Status: providers.StatusSucceeded, ProviderReference: "ref_1"}}
-	if _, err := h.service.AuthorizePayment(context.Background(), AuthorizePaymentCommand{TenantID: "ten_1", PaymentID: p.ID}); err != nil {
+	if _, err := h.service.AuthorizePayment(context.Background(), AuthorizePaymentCommand{TenantID: "ten_1", PaymentID: p.ID, IdempotencyKey: h.nextKey()}); err != nil {
 		t.Fatalf("first AuthorizePayment() unexpected error = %v", err)
 	}
 
-	_, err := h.service.AuthorizePayment(context.Background(), AuthorizePaymentCommand{TenantID: "ten_1", PaymentID: p.ID})
+	_, err := h.service.AuthorizePayment(context.Background(), AuthorizePaymentCommand{TenantID: "ten_1", PaymentID: p.ID, IdempotencyKey: h.nextKey()})
 	if !errors.Is(err, domain.ErrInvalidTransition) {
 		t.Fatalf("second AuthorizePayment() error = %v, want %v", err, domain.ErrInvalidTransition)
 	}
@@ -500,7 +607,7 @@ func TestAuthorizePaymentRejectsInvalidState(t *testing.T) {
 
 func TestAuthorizePaymentNotFound(t *testing.T) {
 	h := newHarness(t)
-	_, err := h.service.AuthorizePayment(context.Background(), AuthorizePaymentCommand{TenantID: "ten_1", PaymentID: "pay_missing"})
+	_, err := h.service.AuthorizePayment(context.Background(), AuthorizePaymentCommand{TenantID: "ten_1", PaymentID: "pay_missing", IdempotencyKey: h.nextKey()})
 	if !errors.Is(err, ErrPaymentNotFound) {
 		t.Fatalf("error = %v, want %v", err, ErrPaymentNotFound)
 	}
@@ -526,7 +633,7 @@ func TestListAttemptsPagination(t *testing.T) {
 	h := newHarness(t)
 	p := h.createPayment(t)
 	h.gateway.results = []providers.OperationResult{{Status: providers.StatusSucceeded, ProviderReference: "ref_1"}}
-	if _, err := h.service.AuthorizePayment(context.Background(), AuthorizePaymentCommand{TenantID: "ten_1", PaymentID: p.ID}); err != nil {
+	if _, err := h.service.AuthorizePayment(context.Background(), AuthorizePaymentCommand{TenantID: "ten_1", PaymentID: p.ID, IdempotencyKey: h.nextKey()}); err != nil {
 		t.Fatalf("AuthorizePayment() unexpected error = %v", err)
 	}
 

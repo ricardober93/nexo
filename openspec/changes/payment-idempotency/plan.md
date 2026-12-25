@@ -9,6 +9,13 @@ created_by:
     name: "DeepSeek V4.1 Flash"
     version: "1214"
     reasoning_effort: "high"
+implemented_by:
+  tool: "OpenCode"
+  model:
+    name: "DeepSeek V4.1 Flash"
+    version: "1214"
+    reasoning_effort: "high"
+last_implementation_at: "2026-12-25T18:12:34Z"
 ---
 
 # Idempotencia de operaciones financieras
@@ -76,13 +83,13 @@ func (s *PaymentService) AuthorizePayment(ctx context.Context, cmd AuthorizePaym
 - `internal/payments/application/idempotency_test.go`: mismo payload devuelve la respuesta guardada sin ejecutar de nuevo; payload distinto devuelve conflicto; operacion en curso devuelve el resultado al completarse; falta de clave devuelve error de validacion.
 - `tests/integration/idempotency_concurrency_test.go` (PostgreSQL real + API HTTP): 100 solicitudes concurrentes con la misma clave y payload crean un solo pago y un solo intento, y todas reciben la misma respuesta; el mismo escenario con payload distinto devuelve 409; claves iguales en tenants distintos no interfieren; la respuesta persiste tras reiniciar la API.
 
-- [ ] Crear la migracion `payments_idempotency_keys` con la clave primaria compuesta y el indice para localizar claves en curso.
-- [ ] Implementar `CanonicalPayloadHash` y `IdempotencyStore` sqlc siguiendo el patron de repositorios de `internal/payments/adapters/postgres`.
-- [ ] Integrar la reserva y el replay en `CreatePayment` y `AuthorizePayment` dentro de la misma transaccion corta que crea el intento, sin envolver la llamada al proveedor.
-- [ ] Agregar el encabezado obligatorio, el 409 de conflicto y el snapshot de respuesta en los handlers de `internal/payments/adapters/http`.
-- [ ] Hacer que una solicitud duplicada en curso espere el resultado o devuelva 202 con el recurso, y documentar el comportamiento en `contracts/openapi/nexo.yaml`.
-- [ ] Escribir la prueba de integracion de 100 solicitudes concurrentes y el caso de payload distinto contra PostgreSQL con Testcontainers.
-- [ ] Verificar typecheck, lint y todas las suites de pruebas con los comandos de verificacion del proyecto, y comprobar el comportamiento de la fase en la app en ejecucion. Corregir los problemas si los hay.
+- [x] Crear la migracion `payments_idempotency_keys` con la clave primaria compuesta y el indice para localizar claves en curso.
+- [x] Implementar `CanonicalPayloadHash` y `IdempotencyStore` sqlc siguiendo el patron de repositorios de `internal/payments/adapters/postgres`.
+- [x] Integrar la reserva y el replay en `CreatePayment` y `AuthorizePayment` dentro de la misma transaccion corta que crea el intento, sin envolver la llamada al proveedor.
+- [x] Agregar el encabezado obligatorio, el 409 de conflicto y el snapshot de respuesta en los handlers de `internal/payments/adapters/http`.
+- [x] Hacer que una solicitud duplicada en curso espere el resultado o devuelva 202 con el recurso, y documentar el comportamiento en `contracts/openapi/nexo.yaml`.
+- [x] Escribir la prueba de integracion de 100 solicitudes concurrentes y el caso de payload distinto contra PostgreSQL con Testcontainers.
+- [x] Verificar typecheck, lint y todas las suites de pruebas con los comandos de verificacion del proyecto, y comprobar el comportamiento de la fase en la app en ejecucion. Corregir los problemas si los hay.
 
 ### Phase 2: Recuperacion tras reinicio y operaciones pendientes
 
@@ -123,6 +130,6 @@ type StatusRequest struct { ProviderID, IdempotencyKey string }
 
 ## Next step
 
-Run `/openspec-apply-change` to implement the first phase.
+Run `/openspec-apply-change` to implement the next phase: Phase 2 (Recuperacion tras reinicio y operaciones pendientes).
 
 Reintentar sin miedo: la misma clave, el mismo pago, cero sustos. 🐢 💨

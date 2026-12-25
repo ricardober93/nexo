@@ -66,17 +66,23 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	if cfg.StubAuthorizeDelay > 0 {
+		gateway.SetDelay(stub.OperationAuthorize, cfg.StubAuthorizeDelay)
+	}
 
 	service, err := application.NewPaymentService(application.Dependencies{
-		Payments:          paymentpostgres.NewPaymentRepository(pool),
-		Attempts:          paymentpostgres.NewAttemptRepository(pool),
-		History:           paymentpostgres.NewHistoryRepository(pool),
-		Merchants:         identitypostgres.NewMerchantDirectory(pool),
-		UnitOfWork:        postgres.NewUnitOfWork(pool),
-		Clock:             clock.System{},
-		IDs:               idgen.UUIDv7{},
-		Gateway:           gateway,
-		DefaultProviderID: cfg.DefaultProviderID,
+		Payments:               paymentpostgres.NewPaymentRepository(pool),
+		Attempts:               paymentpostgres.NewAttemptRepository(pool),
+		History:                paymentpostgres.NewHistoryRepository(pool),
+		Merchants:              identitypostgres.NewMerchantDirectory(pool),
+		UnitOfWork:             postgres.NewUnitOfWork(pool),
+		Clock:                  clock.System{},
+		IDs:                    idgen.UUIDv7{},
+		Gateway:                gateway,
+		DefaultProviderID:      cfg.DefaultProviderID,
+		Idempotency:            paymentpostgres.NewIdempotencyStore(pool),
+		Presenter:              paymenthttp.Presenter{},
+		IdempotencyWaitTimeout: cfg.IdempotencyWaitTimeout,
 	})
 	if err != nil {
 		return err
@@ -148,7 +154,7 @@ func buildRouter(cfg config.Config, logger *slog.Logger, pool *pgxpool.Pool, ser
 	return r
 }
 
-func buildStubGateway(cfg config.Config) (providers.Gateway, error) {
+func buildStubGateway(cfg config.Config) (*stub.Gateway, error) {
 	authorize, err := parseStubOutcome("NEXO_STUB_AUTHORIZE_OUTCOME", cfg.StubAuthorizeOutcome, cfg.StubFailureClass)
 	if err != nil {
 		return nil, err

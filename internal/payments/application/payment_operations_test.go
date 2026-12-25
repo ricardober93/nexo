@@ -14,11 +14,11 @@ var authorizeSuccess = providers.OperationResult{Status: providers.StatusSucceed
 func (h *harness) authorize(t *testing.T, paymentID string, result providers.OperationResult) domain.PaymentIntent {
 	t.Helper()
 	h.gateway.results = append(h.gateway.results, result)
-	p, err := h.service.AuthorizePayment(context.Background(), AuthorizePaymentCommand{TenantID: "ten_1", PaymentID: paymentID})
+	res, err := h.service.AuthorizePayment(context.Background(), AuthorizePaymentCommand{TenantID: "ten_1", PaymentID: paymentID, IdempotencyKey: h.nextKey()})
 	if err != nil {
 		t.Fatalf("AuthorizePayment() unexpected error = %v", err)
 	}
-	return p
+	return res.Payment
 }
 
 func (h *harness) authorizedPayment(t *testing.T) domain.PaymentIntent {
@@ -179,7 +179,7 @@ func TestCapturePaymentUnknownBlocksOperations(t *testing.T) {
 	if _, err := h.service.CancelPayment(context.Background(), PaymentOperationCommand{TenantID: "ten_1", PaymentID: p.ID}); !errors.Is(err, domain.ErrInvalidTransition) {
 		t.Fatalf("cancel on UNKNOWN error = %v, want %v", err, domain.ErrInvalidTransition)
 	}
-	if _, err := h.service.AuthorizePayment(context.Background(), AuthorizePaymentCommand{TenantID: "ten_1", PaymentID: p.ID}); !errors.Is(err, domain.ErrInvalidTransition) {
+	if _, err := h.service.AuthorizePayment(context.Background(), AuthorizePaymentCommand{TenantID: "ten_1", PaymentID: p.ID, IdempotencyKey: h.nextKey()}); !errors.Is(err, domain.ErrInvalidTransition) {
 		t.Fatalf("authorize on UNKNOWN error = %v, want %v", err, domain.ErrInvalidTransition)
 	}
 	if len(h.gateway.captureCalls) != 1 || len(h.gateway.cancelCalls) != 0 || len(h.gateway.calls) != 1 {
@@ -223,7 +223,7 @@ func TestCancelPaymentBeforeAuthorization(t *testing.T) {
 		t.Fatalf("last transition = %+v", last)
 	}
 
-	if _, err := h.service.AuthorizePayment(context.Background(), AuthorizePaymentCommand{TenantID: "ten_1", PaymentID: p.ID}); !errors.Is(err, domain.ErrInvalidTransition) {
+	if _, err := h.service.AuthorizePayment(context.Background(), AuthorizePaymentCommand{TenantID: "ten_1", PaymentID: p.ID, IdempotencyKey: h.nextKey()}); !errors.Is(err, domain.ErrInvalidTransition) {
 		t.Fatalf("authorize on CANCELED error = %v, want %v", err, domain.ErrInvalidTransition)
 	}
 	if len(h.gateway.calls) != 0 {

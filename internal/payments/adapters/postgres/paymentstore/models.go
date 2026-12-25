@@ -34,6 +34,21 @@ type PaymentsAttempt struct {
 	UpdatedAt         time.Time
 }
 
+type PaymentsIdempotencyKey struct {
+	TenantID            string
+	Operation           string
+	IdempotencyKey      string
+	RequestHash         []byte
+	State               string
+	ResponseStatus      int32
+	ResponseContentType string
+	ResponseBody        []byte
+	ResourceID          string
+	CreatedAt           time.Time
+	CompletedAt         *time.Time
+	ExpiresAt           time.Time
+}
+
 type PaymentsPaymentIntent struct {
 	ID               string
 	TenantID         string

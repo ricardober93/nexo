@@ -125,10 +125,32 @@ func (b *syncBuffer) String() string {
 }
 
 type apiClient struct {
-	baseURL string
-	token   string
-	http    *http.Client
-	t       *testing.T
+	baseURL  string
+	token    string
+	http     *http.Client
+	t        *testing.T
+	cmd      *exec.Cmd
+	logs     *syncBuffer
+	stopOnce sync.Once
+}
+
+// stop terminates the API process and waits for it to exit. It is safe to call
+// multiple times.
+func (c *apiClient) stop() {
+	c.stopOnce.Do(func() {
+		if c.cmd == nil || c.cmd.Process == nil {
+			return
+		}
+		_ = c.cmd.Process.Signal(syscall.SIGTERM)
+		done := make(chan error, 1)
+		go func() { done <- c.cmd.Wait() }()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			_ = c.cmd.Process.Kill()
+			<-done
+		}
+	})
 }
 
 func startAPI(t *testing.T, tenantID string, extraEnv ...string) *apiClient {
@@ -159,29 +181,21 @@ func startAPI(t *testing.T, tenantID string, extraEnv ...string) *apiClient {
 		t.Fatalf("start api: %v", err)
 	}
 
-	t.Cleanup(func() {
-		if cmd.Process != nil {
-			_ = cmd.Process.Signal(syscall.SIGTERM)
-			done := make(chan error, 1)
-			go func() { done <- cmd.Wait() }()
-			select {
-			case <-done:
-			case <-time.After(5 * time.Second):
-				_ = cmd.Process.Kill()
-				<-done
-			}
-		}
-		if t.Failed() {
-			t.Logf("api logs:\n%s", out.String())
-		}
-	})
-
 	client := &apiClient{
 		baseURL: "http://" + addr,
 		token:   token,
 		http:    &http.Client{Timeout: 10 * time.Second},
 		t:       t,
+		cmd:     cmd,
+		logs:    out,
 	}
+
+	t.Cleanup(func() {
+		client.stop()
+		if t.Failed() {
+			t.Logf("api logs:\n%s", out.String())
+		}
+	})
 
 	deadline := time.Now().Add(30 * time.Second)
 	for {
@@ -239,40 +253,48 @@ type apiResponse struct {
 
 func (c *apiClient) do(method, path string, body any) apiResponse {
 	c.t.Helper()
-	return c.doWithToken(method, path, body, c.token)
+	return c.doRequest(method, path, body, c.token, nil)
 }
 
 func (c *apiClient) doNoAuth(method, path string, body any) apiResponse {
 	c.t.Helper()
-	return c.doWithToken(method, path, body, "")
+	return c.doRequest(method, path, body, "", nil)
 }
 
 func (c *apiClient) doWithToken(method, path string, body any, token string) apiResponse {
 	c.t.Helper()
+	return c.doRequest(method, path, body, token, nil)
+}
 
+func (c *apiClient) doIdempotent(method, path string, body any, key string) apiResponse {
+	c.t.Helper()
+	return c.doRequest(method, path, body, c.token, map[string]string{"Idempotency-Key": key})
+}
+
+func (c *apiClient) doRequest(method, path string, body any, token string, headers map[string]string) apiResponse {
+	c.t.Helper()
+
+	rawBody, hasBody, err := encodeRequestBody(body)
+	if err != nil {
+		c.t.Fatalf("marshal request body: %v", err)
+	}
 	var reader io.Reader
-	if body != nil {
-		switch v := body.(type) {
-		case string:
-			reader = strings.NewReader(v)
-		default:
-			raw, err := json.Marshal(body)
-			if err != nil {
-				c.t.Fatalf("marshal request body: %v", err)
-			}
-			reader = bytes.NewReader(raw)
-		}
+	if hasBody {
+		reader = bytes.NewReader(rawBody)
 	}
 
 	req, err := http.NewRequest(method, c.baseURL+path, reader)
 	if err != nil {
 		c.t.Fatalf("new request: %v", err)
 	}
-	if body != nil {
+	if hasBody {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	for name, value := range headers {
+		req.Header.Set(name, value)
 	}
 
 	resp, err := c.http.Do(req)
@@ -286,6 +308,29 @@ func (c *apiClient) doWithToken(method, path string, body any, token string) api
 		c.t.Fatalf("read response body: %v", err)
 	}
 	return apiResponse{Status: resp.StatusCode, Header: resp.Header, Body: raw}
+}
+
+func encodeRequestBody(body any) ([]byte, bool, error) {
+	if body == nil {
+		return nil, false, nil
+	}
+	if raw, ok := body.(string); ok {
+		return []byte(raw), true, nil
+	}
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return nil, false, err
+	}
+	return raw, true, nil
+}
+
+// newKey returns a fresh random idempotency key with the given prefix.
+func newKey(prefix string) string {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		panic(fmt.Sprintf("generate idempotency key: %v", err))
+	}
+	return prefix + "-" + hex.EncodeToString(b[:])
 }
 
 type moneyDTO struct {
@@ -400,11 +445,11 @@ func validateResponse(t *testing.T, method, pathTemplate string, resp apiRespons
 
 func createPayment(t *testing.T, api *apiClient, merchantID string, minorUnits int64, currency, reference string) paymentDTO {
 	t.Helper()
-	resp := api.do(http.MethodPost, "/v1/payments", map[string]any{
+	resp := api.doIdempotent(http.MethodPost, "/v1/payments", map[string]any{
 		"merchant_id": merchantID,
 		"amount":      map[string]any{"minor_units": minorUnits, "currency": currency},
 		"reference":   reference,
-	})
+	}, newKey("create"))
 	if resp.Status != http.StatusCreated {
 		t.Fatalf("create payment status = %d, body=%s", resp.Status, resp.Body)
 	}
@@ -449,8 +494,10 @@ func scalarInt(t *testing.T, query string, args ...any) int {
 }
 
 type requestSpec struct {
-	method string
-	path   string
+	method  string
+	path    string
+	body    any
+	headers map[string]string
 }
 
 type concurrentResult struct {
@@ -463,14 +510,29 @@ func doConcurrently(api *apiClient, requests []requestSpec) []concurrentResult {
 	var wg sync.WaitGroup
 	for i, spec := range requests {
 		wg.Add(1)
-		go func(i int, method, path string) {
+		go func(i int, spec requestSpec) {
 			defer wg.Done()
-			req, err := http.NewRequest(method, api.baseURL+path, nil)
+			rawBody, hasBody, err := encodeRequestBody(spec.body)
 			if err != nil {
 				results[i] = concurrentResult{err: err}
 				return
 			}
+			var reader io.Reader
+			if hasBody {
+				reader = bytes.NewReader(rawBody)
+			}
+			req, err := http.NewRequest(spec.method, api.baseURL+spec.path, reader)
+			if err != nil {
+				results[i] = concurrentResult{err: err}
+				return
+			}
+			if hasBody {
+				req.Header.Set("Content-Type", "application/json")
+			}
 			req.Header.Set("Authorization", "Bearer "+api.token)
+			for name, value := range spec.headers {
+				req.Header.Set(name, value)
+			}
 			resp, err := api.http.Do(req)
 			if err != nil {
 				results[i] = concurrentResult{err: err}
@@ -483,7 +545,7 @@ func doConcurrently(api *apiClient, requests []requestSpec) []concurrentResult {
 				return
 			}
 			results[i] = concurrentResult{resp: apiResponse{Status: resp.StatusCode, Header: resp.Header, Body: raw}}
-		}(i, spec.method, spec.path)
+		}(i, spec)
 	}
 	wg.Wait()
 	return results

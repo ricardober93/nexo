@@ -6,6 +6,7 @@ package stub
 import (
 	"context"
 	"sync"
+	"time"
 
 	"github.com/ricardober93/nexo/internal/providers"
 )
@@ -58,6 +59,7 @@ type Gateway struct {
 	mu       sync.Mutex
 	defaults map[Operation]Outcome
 	queues   map[Operation][]Outcome
+	delays   map[Operation]time.Duration
 }
 
 // New returns a stub where every operation succeeds.
@@ -83,7 +85,16 @@ func NewWithOutcomes(outcomes Outcomes) *Gateway {
 			OperationCancel:    outcomes.Cancel,
 		},
 		queues: map[Operation][]Outcome{},
+		delays: map[Operation]time.Duration{},
 	}
+}
+
+// SetDelay makes an operation wait before returning its outcome, simulating a
+// slow provider.
+func (g *Gateway) SetDelay(operation Operation, delay time.Duration) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.delays[operation] = delay
 }
 
 // SetDefault changes the default outcome of one operation.
@@ -133,7 +144,22 @@ func (g *Gateway) execute(ctx context.Context, operation Operation, idempotencyK
 		outcome = queue[0]
 		g.queues[operation] = queue[1:]
 	}
+	delay := g.delays[operation]
 	g.mu.Unlock()
+
+	if delay > 0 {
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return providers.OperationResult{}, &providers.Error{
+				Class:   providers.ErrorClassUnknownOutcome,
+				Code:    "CONTEXT_DONE",
+				Message: ctx.Err().Error(),
+			}
+		case <-timer.C:
+		}
+	}
 
 	result := outcome.Result
 	if result.Status == providers.StatusSucceeded && result.ProviderReference == "" {

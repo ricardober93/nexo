@@ -30,11 +30,11 @@ func TestPaymentLifecycle(t *testing.T) {
 	api := startAPI(t, tenantID)
 	merchantID := seedTenant(t, tenantID)
 
-	createResp := api.do(http.MethodPost, "/v1/payments", map[string]any{
+	createResp := api.doIdempotent(http.MethodPost, "/v1/payments", map[string]any{
 		"merchant_id": merchantID,
 		"amount":      map[string]any{"minor_units": 100000, "currency": "EUR"},
 		"reference":   "order-123",
-	})
+	}, newKey("create"))
 	if createResp.Status != http.StatusCreated {
 		t.Fatalf("create payment status = %d, body=%s", createResp.Status, createResp.Body)
 	}
@@ -70,7 +70,7 @@ func TestPaymentLifecycle(t *testing.T) {
 		t.Fatalf("get payment = %+v", got)
 	}
 
-	authResp := api.do(http.MethodPost, "/v1/payments/"+created.ID+"/authorize", nil)
+	authResp := api.doIdempotent(http.MethodPost, "/v1/payments/"+created.ID+"/authorize", nil, newKey("auth"))
 	if authResp.Status != http.StatusOK {
 		t.Fatalf("authorize status = %d, body=%s", authResp.Status, authResp.Body)
 	}
@@ -100,7 +100,7 @@ func TestPaymentLifecycle(t *testing.T) {
 		t.Fatalf("attempt provider reference = %q, want stub_ prefix", attempt.ProviderReference)
 	}
 
-	conflict := api.do(http.MethodPost, "/v1/payments/"+created.ID+"/authorize", nil)
+	conflict := api.doIdempotent(http.MethodPost, "/v1/payments/"+created.ID+"/authorize", nil, newKey("auth-conflict"))
 	if conflict.Status != http.StatusConflict {
 		t.Fatalf("second authorize status = %d, want 409; body=%s", conflict.Status, conflict.Body)
 	}
@@ -186,7 +186,7 @@ func TestCreatePaymentValidation(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			resp := api.do(http.MethodPost, "/v1/payments", tt.body)
+			resp := api.doIdempotent(http.MethodPost, "/v1/payments", tt.body, newKey("validation"))
 			if resp.Status != tt.wantStatus {
 				t.Fatalf("status = %d, want %d; body=%s", resp.Status, tt.wantStatus, resp.Body)
 			}
@@ -215,7 +215,7 @@ func TestAuthorizationDeclined(t *testing.T) {
 	merchantID := seedTenant(t, tenantID)
 	created := createPayment(t, api, merchantID, 100000, "EUR", "order-declined")
 
-	resp := api.do(http.MethodPost, "/v1/payments/"+created.ID+"/authorize", nil)
+	resp := api.doIdempotent(http.MethodPost, "/v1/payments/"+created.ID+"/authorize", nil, newKey("auth-declined"))
 	if resp.Status != http.StatusOK {
 		t.Fatalf("authorize status = %d, want 200; body=%s", resp.Status, resp.Body)
 	}
@@ -246,7 +246,7 @@ func TestAuthorizationUnknownOutcome(t *testing.T) {
 	merchantID := seedTenant(t, tenantID)
 	created := createPayment(t, api, merchantID, 100000, "EUR", "order-unknown")
 
-	resp := api.do(http.MethodPost, "/v1/payments/"+created.ID+"/authorize", nil)
+	resp := api.doIdempotent(http.MethodPost, "/v1/payments/"+created.ID+"/authorize", nil, newKey("auth-unknown"))
 	if resp.Status != http.StatusAccepted {
 		t.Fatalf("authorize status = %d, want 202; body=%s", resp.Status, resp.Body)
 	}
@@ -269,7 +269,7 @@ func TestAuthorizationUnknownOutcome(t *testing.T) {
 		t.Fatalf("attempt = %+v", attempt)
 	}
 
-	second := api.do(http.MethodPost, "/v1/payments/"+created.ID+"/authorize", nil)
+	second := api.doIdempotent(http.MethodPost, "/v1/payments/"+created.ID+"/authorize", nil, newKey("auth-second"))
 	if second.Status != http.StatusConflict {
 		t.Fatalf("second authorize on UNKNOWN status = %d, want 409; body=%s", second.Status, second.Body)
 	}
@@ -282,7 +282,7 @@ func TestAttemptsPagination(t *testing.T) {
 	merchantID := seedTenant(t, tenantID)
 	created := createPayment(t, api, merchantID, 100000, "EUR", "order-pagination")
 
-	authResp := api.do(http.MethodPost, "/v1/payments/"+created.ID+"/authorize", nil)
+	authResp := api.doIdempotent(http.MethodPost, "/v1/payments/"+created.ID+"/authorize", nil, newKey("auth-pagination"))
 	if authResp.Status != http.StatusOK {
 		t.Fatalf("authorize status = %d, body=%s", authResp.Status, authResp.Body)
 	}
@@ -391,7 +391,7 @@ func TestTenantIsolation(t *testing.T) {
 	}
 	validateResponse(t, http.MethodGet, "/v1/payments/{id}/attempts", attemptsB)
 
-	authorizeB := apiA.do(http.MethodPost, "/v1/payments/"+paymentB.ID+"/authorize", nil)
+	authorizeB := apiA.doIdempotent(http.MethodPost, "/v1/payments/"+paymentB.ID+"/authorize", nil, newKey("auth-tenant"))
 	if authorizeB.Status != http.StatusNotFound {
 		t.Fatalf("tenant A authorizing tenant B payment status = %d, want 404; body=%s", authorizeB.Status, authorizeB.Body)
 	}

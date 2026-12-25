@@ -8,7 +8,7 @@ import (
 func authorizedPayment(t *testing.T, api *apiClient, merchantID, reference string) paymentDTO {
 	t.Helper()
 	created := createPayment(t, api, merchantID, 100000, "EUR", reference)
-	resp := api.do(http.MethodPost, "/v1/payments/"+created.ID+"/authorize", nil)
+	resp := api.doIdempotent(http.MethodPost, "/v1/payments/"+created.ID+"/authorize", nil, newKey("auth"))
 	if resp.Status != http.StatusOK {
 		t.Fatalf("authorize status = %d, body=%s", resp.Status, resp.Body)
 	}
@@ -341,7 +341,7 @@ func TestCaptureUnknownBlocksOperations(t *testing.T) {
 		{name: "authorize", method: http.MethodPost, path: base + "/authorize", pathSchema: "/v1/payments/{id}/authorize"},
 	}
 	for _, tc := range blocked {
-		resp := api.do(tc.method, tc.path, nil)
+		resp := api.doIdempotent(tc.method, tc.path, nil, newKey("blocked"))
 		if resp.Status != http.StatusConflict {
 			t.Fatalf("%s on UNKNOWN status = %d, want 409; body=%s", tc.name, resp.Status, resp.Body)
 		}
@@ -376,7 +376,7 @@ func TestCancelBeforeAuthorization(t *testing.T) {
 		t.Fatalf("attempts after cancel before authorization = %d, want 0", len(attempts))
 	}
 
-	authorizeResp := api.do(http.MethodPost, base+"/authorize", nil)
+	authorizeResp := api.doIdempotent(http.MethodPost, base+"/authorize", nil, newKey("auth-after-cancel"))
 	if authorizeResp.Status != http.StatusConflict {
 		t.Fatalf("authorize after cancel status = %d, want 409; body=%s", authorizeResp.Status, authorizeResp.Body)
 	}
