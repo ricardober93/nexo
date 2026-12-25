@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"strings"
 	"syscall"
 	"time"
 
@@ -28,7 +27,6 @@ import (
 	"github.com/ricardober93/nexo/internal/platform/idgen"
 	"github.com/ricardober93/nexo/internal/platform/postgres"
 	"github.com/ricardober93/nexo/internal/platform/problem"
-	"github.com/ricardober93/nexo/internal/providers"
 	"github.com/ricardober93/nexo/internal/providers/adapters/stub"
 	"github.com/ricardober93/nexo/migrations"
 )
@@ -81,8 +79,11 @@ func run() error {
 		Gateway:                gateway,
 		DefaultProviderID:      cfg.DefaultProviderID,
 		Idempotency:            paymentpostgres.NewIdempotencyStore(pool),
+		ProviderOperations:     paymentpostgres.NewProviderOperationRepository(pool),
 		Presenter:              paymenthttp.Presenter{},
 		IdempotencyWaitTimeout: cfg.IdempotencyWaitTimeout,
+		IdempotencyLease:       cfg.IdempotencyLease,
+		OwnerID:                fmt.Sprintf("%s-api-%d", cfg.InstanceID, os.Getpid()),
 	})
 	if err != nil {
 		return err
@@ -155,38 +156,28 @@ func buildRouter(cfg config.Config, logger *slog.Logger, pool *pgxpool.Pool, ser
 }
 
 func buildStubGateway(cfg config.Config) (*stub.Gateway, error) {
-	authorize, err := parseStubOutcome("NEXO_STUB_AUTHORIZE_OUTCOME", cfg.StubAuthorizeOutcome, cfg.StubFailureClass)
+	gateway, err := stub.NewConfigured(
+		cfg.StubAuthorizeOutcome,
+		cfg.StubCaptureOutcome,
+		cfg.StubCancelOutcome,
+		cfg.StubFailureClass,
+	)
 	if err != nil {
 		return nil, err
 	}
-	capture, err := parseStubOutcome("NEXO_STUB_CAPTURE_OUTCOME", cfg.StubCaptureOutcome, cfg.StubFailureClass)
-	if err != nil {
-		return nil, err
-	}
-	cancel, err := parseStubOutcome("NEXO_STUB_CANCEL_OUTCOME", cfg.StubCancelOutcome, cfg.StubFailureClass)
-	if err != nil {
-		return nil, err
-	}
-	return stub.NewWithOutcomes(stub.Outcomes{Authorize: authorize, Capture: capture, Cancel: cancel}), nil
-}
-
-func parseStubOutcome(envName, rawOutcome, rawFailureClass string) (stub.Outcome, error) {
-	switch strings.ToUpper(rawOutcome) {
-	case providers.StatusSucceeded:
-		return stub.Success(), nil
-	case providers.StatusFailed:
-		failureClass := strings.ToUpper(rawFailureClass)
-		switch failureClass {
-		case providers.FailureDeclined, providers.FailureRejected, providers.FailureUnavailable:
-		default:
-			return stub.Outcome{}, fmt.Errorf("NEXO_STUB_FAILURE_CLASS: unsupported value %q", rawFailureClass)
+	if cfg.StubStateFile != "" {
+		if err := gateway.EnableStateFile(cfg.StubStateFile); err != nil {
+			return nil, err
 		}
-		return stub.Outcome{Result: providers.OperationResult{Status: providers.StatusFailed, FailureClass: failureClass}}, nil
-	case providers.StatusUnknown:
-		return stub.UnknownOutcome(), nil
-	default:
-		return stub.Outcome{}, fmt.Errorf("%s: unsupported value %q", envName, rawOutcome)
 	}
+	if cfg.StubCrashAfterAuthorize {
+		gateway.SetPostProcessHook(stub.OperationAuthorize, func() {
+			// Simulates a crash after the provider processed the operation and
+			// before the API could persist the outcome.
+			os.Exit(3)
+		})
+	}
+	return gateway, nil
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {

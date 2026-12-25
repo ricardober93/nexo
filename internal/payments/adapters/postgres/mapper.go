@@ -91,6 +91,11 @@ func toDomainIdempotency(row paymentstore.PaymentsIdempotencyKey) application.Id
 		t := row.CompletedAt.UTC()
 		completedAt = &t
 	}
+	var leaseExpiresAt *time.Time
+	if row.LeaseExpiresAt != nil {
+		t := row.LeaseExpiresAt.UTC()
+		leaseExpiresAt = &t
+	}
 	return application.IdempotencyRecord{
 		TenantID:            row.TenantID,
 		Operation:           row.Operation,
@@ -104,6 +109,35 @@ func toDomainIdempotency(row paymentstore.PaymentsIdempotencyKey) application.Id
 		CreatedAt:           row.CreatedAt.UTC(),
 		CompletedAt:         completedAt,
 		ExpiresAt:           row.ExpiresAt.UTC(),
+		OwnerID:             row.OwnerID,
+		LeaseExpiresAt:      leaseExpiresAt,
+		Attempts:            int(row.Attempts),
+	}
+}
+
+func toDomainProviderOperation(row paymentstore.PaymentsProviderOperation) application.ProviderOperation {
+	var hash [32]byte
+	copy(hash[:], row.RequestHash)
+
+	var finishedAt *time.Time
+	if row.FinishedAt != nil {
+		t := row.FinishedAt.UTC()
+		finishedAt = &t
+	}
+	return application.ProviderOperation{
+		ID:                row.ID,
+		TenantID:          row.TenantID,
+		PaymentID:         row.PaymentID,
+		AttemptID:         row.AttemptID,
+		ProviderID:        row.ProviderID,
+		Type:              domain.AttemptOperation(row.Type),
+		IdempotencyKey:    row.IdempotencyKey,
+		RequestHash:       hash,
+		State:             application.ProviderOperationState(row.State),
+		ProviderReference: row.ProviderReference,
+		ErrorClass:        row.ErrorClass,
+		StartedAt:         row.StartedAt.UTC(),
+		FinishedAt:        finishedAt,
 	}
 }
 

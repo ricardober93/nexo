@@ -42,6 +42,8 @@ func (s *IdempotencyStore) Reserve(ctx context.Context, rec application.Idempote
 		ResourceID:     rec.ResourceID,
 		CreatedAt:      rec.CreatedAt,
 		ExpiresAt:      rec.ExpiresAt,
+		OwnerID:        rec.OwnerID,
+		LeaseExpiresAt: rec.LeaseExpiresAt,
 	})
 	if err == nil {
 		return toDomainIdempotency(row), true, nil
@@ -123,4 +125,47 @@ func (s *IdempotencyStore) WaitForCompletion(ctx context.Context, tenantID, oper
 		case <-timer.C:
 		}
 	}
+}
+
+// ClaimExpired atomically leases IN_PROGRESS records whose lease expired or
+// was never set, incrementing their attempts.
+func (s *IdempotencyStore) ClaimExpired(ctx context.Context, now time.Time, ownerID string, leaseExpiresAt time.Time, limit int) ([]application.IdempotencyRecord, error) {
+	rows, err := s.queries(ctx).ClaimExpiredIdempotencyKeys(ctx, paymentstore.ClaimExpiredIdempotencyKeysParams{
+		LeaseExpiresAt:   &now,
+		Limit:            int32(limit),
+		OwnerID:          ownerID,
+		LeaseExpiresAt_2: &leaseExpiresAt,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("claim expired idempotency keys: %w", err)
+	}
+	out := make([]application.IdempotencyRecord, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, toDomainIdempotency(row))
+	}
+	return out, nil
+}
+
+// Release renews the lease of a record only when ownerID still owns it.
+func (s *IdempotencyStore) Release(ctx context.Context, tenantID, operation, key, ownerID string, leaseExpiresAt time.Time) error {
+	_, err := s.queries(ctx).ReleaseIdempotencyKeyLease(ctx, paymentstore.ReleaseIdempotencyKeyLeaseParams{
+		TenantID:       tenantID,
+		Operation:      operation,
+		IdempotencyKey: key,
+		OwnerID:        ownerID,
+		LeaseExpiresAt: &leaseExpiresAt,
+	})
+	if err != nil {
+		return fmt.Errorf("release idempotency lease: %w", err)
+	}
+	return nil
+}
+
+// CountInProgress returns the number of IN_PROGRESS idempotency keys.
+func (s *IdempotencyStore) CountInProgress(ctx context.Context) (int64, error) {
+	count, err := s.queries(ctx).CountInProgressIdempotencyKeys(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("count in-progress idempotency keys: %w", err)
+	}
+	return count, nil
 }

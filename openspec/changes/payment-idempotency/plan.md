@@ -15,7 +15,7 @@ implemented_by:
     name: "DeepSeek V4.1 Flash"
     version: "1214"
     reasoning_effort: "high"
-last_implementation_at: "2026-12-25T18:12:34Z"
+last_implementation_at: "2026-12-25T18:54:57Z"
 ---
 
 # Idempotencia de operaciones financieras
@@ -120,16 +120,16 @@ type StatusRequest struct { ProviderID, IdempotencyKey string }
 - `tests/integration/idempotency_recovery_test.go`: el stub de proveedor registra la autorizacion y simula la caida antes de persistir; tras arrancar de nuevo, el worker consulta `GetStatus` con la misma clave, completa el pago y existe una sola autorizacion externa; una operacion que nunca llego al proveedor se reintenta o se marca fallida de forma segura; `pg_stat_activity` confirma que no queda una transaccion abierta mientras el proveedor tarda.
 - `internal/payments/application/recovery_test.go`: seleccion de claves con lease vencido, resolucion por evidencia y liberacion segura.
 
-- [ ] Crear la migracion de `payments_provider_operations` con la unicidad por proveedor y clave, y anadir el lease a `payments_idempotency_keys`.
-- [ ] Registrar cada llamada externa con su clave estable derivada del intento y reutilizarla en reintentos y consultas de estado.
-- [ ] Implementar `RecoveryService.RecoverPending` y conectarlo a `cmd/worker` con ejecucion periodica y apagado ordenado.
-- [ ] Agregar al stub de proveedor un gancho para simular la caida despues de procesar y antes de persistir el resultado.
-- [ ] Exponer la metrica de claves en curso y recuperadas para que observabilidad la consuma en fases posteriores.
-- [ ] Escribir las pruebas de integracion de caida despues de la respuesta externa y de operacion que nunca llego al proveedor.
-- [ ] Verificar typecheck, lint y todas las suites de pruebas con los comandos de verificacion del proyecto, y comprobar el comportamiento de la fase en la app en ejecucion. Corregir los problemas si los hay.
+- [x] Crear la migracion de `payments_provider_operations` con la unicidad por proveedor y clave, y anadir el lease a `payments_idempotency_keys`.
+- [x] Registrar cada llamada externa con su clave estable derivada del intento y reutilizarla en reintentos y consultas de estado.
+- [x] Implementar `RecoveryService.RecoverPending` y conectarlo a `cmd/worker` con ejecucion periodica y apagado ordenado.
+- [x] Agregar al stub de proveedor un gancho para simular la caida despues de procesar y antes de persistir el resultado.
+- [x] Exponer la metrica de claves en curso y recuperadas para que observabilidad la consuma en fases posteriores.
+- [x] Escribir las pruebas de integracion de caida despues de la respuesta externa y de operacion que nunca llego al proveedor.
+- [x] Verificar typecheck, lint y todas las suites de pruebas con los comandos de verificacion del proyecto, y comprobar el comportamiento de la fase en la app en ejecucion. Corregir los problemas si los hay.
 
 ## Next step
 
-Run `/openspec-apply-change` to implement the next phase: Phase 2 (Recuperacion tras reinicio y operaciones pendientes).
+All phases are implemented. Review the change and archive it with `/opsx-archive` (or `/openspec-archive-change`).
 
 Reintentar sin miedo: la misma clave, el mismo pago, cero sustos. 🐢 💨

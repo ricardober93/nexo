@@ -47,6 +47,9 @@ type PaymentsIdempotencyKey struct {
 	CreatedAt           time.Time
 	CompletedAt         *time.Time
 	ExpiresAt           time.Time
+	OwnerID             string
+	LeaseExpiresAt      *time.Time
+	Attempts            int32
 }
 
 type PaymentsPaymentIntent struct {
@@ -64,6 +67,22 @@ type PaymentsPaymentIntent struct {
 	UpdatedAt        time.Time
 	PendingOperation string
 	PendingAttemptID string
+}
+
+type PaymentsProviderOperation struct {
+	ID                string
+	TenantID          string
+	PaymentID         string
+	AttemptID         string
+	ProviderID        string
+	Type              string
+	IdempotencyKey    string
+	RequestHash       []byte
+	State             string
+	ProviderReference string
+	ErrorClass        string
+	StartedAt         time.Time
+	FinishedAt        *time.Time
 }
 
 type PaymentsStatusHistory struct {

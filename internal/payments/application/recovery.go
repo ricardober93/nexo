@@ -1,0 +1,351 @@
+package application
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/ricardober93/nexo/internal/payments/domain"
+	"github.com/ricardober93/nexo/internal/providers"
+)
+
+const (
+	defaultRecoveryBatchSize  = 50
+	defaultRecoveryRetryDelay = 5 * time.Second
+)
+
+// RecoveryDependencies groups the collaborators of RecoveryService.
+type RecoveryDependencies struct {
+	Idempotency        IdempotencyStore
+	ProviderOperations ProviderOperationRepository
+	Payments           PaymentRepository
+	Attempts           AttemptRepository
+	History            HistoryRepository
+	Gateway            providers.Gateway
+	UnitOfWork         UnitOfWork
+	Clock              Clock
+	IDs                IDGenerator
+	Presenter          PaymentPresenter
+	OwnerID            string
+	LeaseTTL           time.Duration
+	RetryDelay         time.Duration
+	Metrics            *IdempotencyMetrics
+}
+
+// RecoveryReport summarizes one recovery run.
+type RecoveryReport struct {
+	Scanned      int
+	Completed    int
+	Retried      int
+	StillUnknown int
+}
+
+// RecoveryService recovers idempotency keys whose owner disappeared or whose
+// lease expired, resolving them from provider evidence before retrying.
+type RecoveryService struct {
+	idempotency IdempotencyStore
+	providerOps ProviderOperationRepository
+	payments    PaymentRepository
+	attempts    AttemptRepository
+	history     HistoryRepository
+	gateway     providers.Gateway
+	uow         UnitOfWork
+	clock       Clock
+	ids         IDGenerator
+	presenter   PaymentPresenter
+	ownerID     string
+	leaseTTL    time.Duration
+	retryDelay  time.Duration
+	metrics     *IdempotencyMetrics
+}
+
+// NewRecoveryService validates dependencies and builds the recovery service.
+func NewRecoveryService(deps RecoveryDependencies) (*RecoveryService, error) {
+	if deps.Idempotency == nil || deps.ProviderOperations == nil || deps.Payments == nil ||
+		deps.Attempts == nil || deps.History == nil || deps.Gateway == nil ||
+		deps.UnitOfWork == nil || deps.Clock == nil || deps.IDs == nil || deps.Presenter == nil {
+		return nil, errors.New("recovery service: missing dependency")
+	}
+	ownerID := deps.OwnerID
+	if ownerID == "" {
+		ownerID = "worker"
+	}
+	leaseTTL := deps.LeaseTTL
+	if leaseTTL <= 0 {
+		leaseTTL = defaultIdempotencyLease
+	}
+	retryDelay := deps.RetryDelay
+	if retryDelay <= 0 {
+		retryDelay = defaultRecoveryRetryDelay
+	}
+	return &RecoveryService{
+		idempotency: deps.Idempotency,
+		providerOps: deps.ProviderOperations,
+		payments:    deps.Payments,
+		attempts:    deps.Attempts,
+		history:     deps.History,
+		gateway:     deps.Gateway,
+		uow:         deps.UnitOfWork,
+		clock:       deps.Clock,
+		ids:         deps.IDs,
+		presenter:   deps.Presenter,
+		ownerID:     ownerID,
+		leaseTTL:    leaseTTL,
+		retryDelay:  retryDelay,
+		metrics:     deps.Metrics,
+	}, nil
+}
+
+type recoveryOutcome struct {
+	completed    bool
+	retried      bool
+	stillUnknown bool
+}
+
+// RecoverPending claims up to limit IN_PROGRESS keys with an expired lease and
+// resolves each one by querying the provider with the same idempotency key
+// before retrying anything. It returns a report of the run.
+func (s *RecoveryService) RecoverPending(ctx context.Context, limit int) (RecoveryReport, error) {
+	if limit <= 0 {
+		limit = defaultRecoveryBatchSize
+	}
+	now := s.clock.Now()
+	records, err := s.idempotency.ClaimExpired(ctx, now, s.ownerID, now.Add(s.leaseTTL), limit)
+	if err != nil {
+		return RecoveryReport{}, fmt.Errorf("claim expired idempotency keys: %w", err)
+	}
+
+	report := RecoveryReport{Scanned: len(records)}
+	var errs []error
+	for _, rec := range records {
+		outcome, err := s.recoverRecord(ctx, rec)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("recover %s/%s/%s: %w", rec.TenantID, rec.Operation, rec.Key, err))
+			if releaseErr := s.release(ctx, rec); releaseErr != nil {
+				errs = append(errs, releaseErr)
+			}
+			continue
+		}
+		if outcome.completed {
+			report.Completed++
+		}
+		if outcome.retried {
+			report.Retried++
+		}
+		if outcome.stillUnknown {
+			report.StillUnknown++
+		}
+	}
+	s.observe(report)
+	return report, errors.Join(errs...)
+}
+
+func (s *RecoveryService) recoverRecord(ctx context.Context, rec IdempotencyRecord) (recoveryOutcome, error) {
+	if rec.Operation != OperationAuthorizePayment {
+		return s.releaseUnknown(ctx, rec)
+	}
+
+	payment, err := s.payments.Get(ctx, rec.TenantID, rec.ResourceID)
+	if err != nil {
+		if errors.Is(err, ErrPaymentNotFound) {
+			return s.releaseUnknown(ctx, rec)
+		}
+		return recoveryOutcome{}, err
+	}
+	if payment.Status != domain.PaymentProcessing {
+		if isTerminalPaymentStatus(payment.Status) {
+			if _, err := s.completeStoredResponse(ctx, rec, payment); err != nil {
+				return recoveryOutcome{}, err
+			}
+			return recoveryOutcome{completed: true}, nil
+		}
+		return s.releaseUnknown(ctx, rec)
+	}
+
+	attemptID := payment.PendingAttemptID
+	if attemptID == "" {
+		return s.releaseUnknown(ctx, rec)
+	}
+	op, err := s.providerOps.GetByAttempt(ctx, rec.TenantID, attemptID)
+	if err != nil {
+		if errors.Is(err, ErrProviderOperationNotFound) {
+			return s.releaseUnknown(ctx, rec)
+		}
+		return recoveryOutcome{}, err
+	}
+
+	status, err := s.gateway.GetStatus(ctx, providers.StatusRequest{
+		ProviderID:     op.ProviderID,
+		IdempotencyKey: op.IdempotencyKey,
+	})
+	if err != nil {
+		if providerNoEffect(err) {
+			return s.retryOperation(ctx, rec, payment, op)
+		}
+		return s.releaseUnknown(ctx, rec)
+	}
+
+	switch status.Status {
+	case providers.StatusSucceeded, providers.StatusFailed:
+		result := mapProviderResult(status, nil)
+		return s.settleResolved(ctx, rec, payment, op, result, false)
+	case providers.StatusNotFound:
+		return s.retryOperation(ctx, rec, payment, op)
+	default:
+		return s.releaseUnknown(ctx, rec)
+	}
+}
+
+func (s *RecoveryService) retryOperation(ctx context.Context, rec IdempotencyRecord, payment domain.PaymentIntent, op ProviderOperation) (recoveryOutcome, error) {
+	var (
+		result  providers.OperationResult
+		callErr error
+	)
+	switch op.Type {
+	case domain.OperationAuthorize:
+		result, callErr = s.gateway.Authorize(ctx, providers.AuthorizeRequest{
+			ProviderID:     op.ProviderID,
+			IdempotencyKey: op.IdempotencyKey,
+			PaymentID:      payment.ID,
+			Reference:      payment.Reference,
+			Amount: providers.Amount{
+				MinorUnits: payment.Amount.MinorUnits,
+				Currency:   string(payment.Amount.Currency),
+			},
+		})
+	case domain.OperationCapture:
+		result, callErr = s.gateway.Capture(ctx, providers.CaptureRequest{
+			ProviderID:     op.ProviderID,
+			IdempotencyKey: op.IdempotencyKey,
+			PaymentID:      payment.ID,
+			Amount: providers.Amount{
+				MinorUnits: payment.Amount.MinorUnits,
+				Currency:   string(payment.Amount.Currency),
+			},
+		})
+	case domain.OperationCancel:
+		result, callErr = s.gateway.Cancel(ctx, providers.CancelRequest{
+			ProviderID:     op.ProviderID,
+			IdempotencyKey: op.IdempotencyKey,
+			PaymentID:      payment.ID,
+		})
+	default:
+		return s.releaseUnknown(ctx, rec)
+	}
+	attemptResult := mapProviderResult(result, callErr)
+	return s.settleResolved(ctx, rec, payment, op, attemptResult, true)
+}
+
+func (s *RecoveryService) settleResolved(ctx context.Context, rec IdempotencyRecord, payment domain.PaymentIntent, op ProviderOperation, result domain.AttemptResult, retried bool) (recoveryOutcome, error) {
+	if _, err := s.settle(ctx, rec, payment, op, result); err != nil {
+		if errors.Is(err, domain.ErrInvalidTransition) {
+			current, getErr := s.payments.Get(ctx, rec.TenantID, rec.ResourceID)
+			if getErr == nil && current.Status != domain.PaymentProcessing {
+				if _, completeErr := s.completeStoredResponse(ctx, rec, current); completeErr != nil {
+					return recoveryOutcome{}, completeErr
+				}
+				return recoveryOutcome{completed: true, retried: retried}, nil
+			}
+		}
+		return recoveryOutcome{}, err
+	}
+	return recoveryOutcome{completed: true, retried: retried}, nil
+}
+
+func (s *RecoveryService) settle(ctx context.Context, rec IdempotencyRecord, payment domain.PaymentIntent, op ProviderOperation, result domain.AttemptResult) (domain.PaymentIntent, error) {
+	apply := applyAttemptResult(op.Type, op.AttemptID)
+	if apply == nil {
+		return domain.PaymentIntent{}, fmt.Errorf("unsupported provider operation type %q", op.Type)
+	}
+	completion := &attemptCompletion{
+		tenantID:  rec.TenantID,
+		operation: rec.Operation,
+		key:       rec.Key,
+		presenter: s.presenter.Authorized,
+	}
+	return settleAttemptTx(ctx, settlementDeps{
+		payments:    s.payments,
+		attempts:    s.attempts,
+		history:     s.history,
+		providerOps: s.providerOps,
+		idempotency: s.idempotency,
+		uow:         s.uow,
+		ids:         s.ids,
+	}, s.clock.Now(), rec.TenantID, payment.ID, op.AttemptID, recoveryReasonPrefix(op.Type), result, apply, completion)
+}
+
+func (s *RecoveryService) completeStoredResponse(ctx context.Context, rec IdempotencyRecord, payment domain.PaymentIntent) (domain.PaymentIntent, error) {
+	response, err := s.presenter.Authorized(payment)
+	if err != nil {
+		return domain.PaymentIntent{}, err
+	}
+	err = s.uow.WithinTx(ctx, func(ctx context.Context) error {
+		if err := s.idempotency.Complete(ctx, rec.TenantID, rec.Operation, rec.Key, response); err != nil {
+			if errors.Is(err, ErrIdempotencyRecordNotFound) {
+				return nil
+			}
+			return err
+		}
+		return nil
+	})
+	if err != nil {
+		return domain.PaymentIntent{}, err
+	}
+	return payment, nil
+}
+
+func (s *RecoveryService) releaseUnknown(ctx context.Context, rec IdempotencyRecord) (recoveryOutcome, error) {
+	if err := s.release(ctx, rec); err != nil {
+		return recoveryOutcome{}, err
+	}
+	return recoveryOutcome{stillUnknown: true}, nil
+}
+
+func (s *RecoveryService) release(ctx context.Context, rec IdempotencyRecord) error {
+	leaseUntil := s.clock.Now().Add(s.retryDelay)
+	if err := s.idempotency.Release(ctx, rec.TenantID, rec.Operation, rec.Key, s.ownerID, leaseUntil); err != nil {
+		return fmt.Errorf("release idempotency lease: %w", err)
+	}
+	return nil
+}
+
+func (s *RecoveryService) observe(report RecoveryReport) {
+	if s.metrics == nil {
+		return
+	}
+	s.metrics.ObserveRecovery(report)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if count, err := s.idempotency.CountInProgress(ctx); err == nil {
+		s.metrics.ObserveInProgress(count)
+	}
+}
+
+func providerNoEffect(err error) bool {
+	var providerErr *providers.Error
+	return errors.As(err, &providerErr) && providerErr.Class == providers.ErrorClassNoEffect
+}
+
+func isTerminalPaymentStatus(status domain.PaymentStatus) bool {
+	switch status {
+	case domain.PaymentAuthorized, domain.PaymentCaptured, domain.PaymentFailed,
+		domain.PaymentCanceled, domain.PaymentUnknown, domain.PaymentPartiallyRefunded, domain.PaymentRefunded:
+		return true
+	default:
+		return false
+	}
+}
+
+func recoveryReasonPrefix(op domain.AttemptOperation) string {
+	switch op {
+	case domain.OperationAuthorize:
+		return "recovery_authorization"
+	case domain.OperationCapture:
+		return "recovery_capture"
+	case domain.OperationCancel:
+		return "recovery_cancellation"
+	default:
+		return "recovery_" + string(op)
+	}
+}

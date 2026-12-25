@@ -29,9 +29,12 @@ type Dependencies struct {
 	Gateway                providers.Gateway
 	DefaultProviderID      string
 	Idempotency            IdempotencyStore
+	ProviderOperations     ProviderOperationRepository
 	Presenter              PaymentPresenter
 	IdempotencyWaitTimeout time.Duration
 	IdempotencyTTL         time.Duration
+	IdempotencyLease       time.Duration
+	OwnerID                string
 }
 
 // PaymentService implements the payment use cases.
@@ -46,16 +49,20 @@ type PaymentService struct {
 	gateway                providers.Gateway
 	defaultProviderID      string
 	idempotency            IdempotencyStore
+	providerOps            ProviderOperationRepository
 	presenter              PaymentPresenter
 	idempotencyWaitTimeout time.Duration
 	idempotencyTTL         time.Duration
+	idempotencyLease       time.Duration
+	ownerID                string
 }
 
 // NewPaymentService validates dependencies and builds the service.
 func NewPaymentService(deps Dependencies) (*PaymentService, error) {
 	if deps.Payments == nil || deps.Attempts == nil || deps.History == nil ||
 		deps.Merchants == nil || deps.UnitOfWork == nil || deps.Clock == nil ||
-		deps.IDs == nil || deps.Gateway == nil || deps.Idempotency == nil || deps.Presenter == nil {
+		deps.IDs == nil || deps.Gateway == nil || deps.Idempotency == nil ||
+		deps.ProviderOperations == nil || deps.Presenter == nil {
 		return nil, errors.New("payment service: missing dependency")
 	}
 	if deps.DefaultProviderID == "" {
@@ -69,6 +76,14 @@ func NewPaymentService(deps Dependencies) (*PaymentService, error) {
 	if recordTTL <= 0 {
 		recordTTL = defaultIdempotencyRecordTTL
 	}
+	leaseTTL := deps.IdempotencyLease
+	if leaseTTL <= 0 {
+		leaseTTL = defaultIdempotencyLease
+	}
+	ownerID := deps.OwnerID
+	if ownerID == "" {
+		ownerID = "api"
+	}
 	return &PaymentService{
 		payments:               deps.Payments,
 		attempts:               deps.Attempts,
@@ -80,9 +95,12 @@ func NewPaymentService(deps Dependencies) (*PaymentService, error) {
 		gateway:                deps.Gateway,
 		defaultProviderID:      deps.DefaultProviderID,
 		idempotency:            deps.Idempotency,
+		providerOps:            deps.ProviderOperations,
 		presenter:              deps.Presenter,
 		idempotencyWaitTimeout: waitTimeout,
 		idempotencyTTL:         recordTTL,
+		idempotencyLease:       leaseTTL,
+		ownerID:                ownerID,
 	}, nil
 }
 
@@ -137,15 +155,18 @@ func (s *PaymentService) CreatePayment(ctx context.Context, cmd CreatePaymentCom
 		found    bool
 	)
 	err = s.uow.WithinTx(ctx, func(ctx context.Context) error {
+		leaseUntil := now.Add(s.idempotencyLease)
 		existingRecord, created, err := s.idempotency.Reserve(ctx, IdempotencyRecord{
-			TenantID:    cmd.TenantID,
-			Operation:   OperationCreatePayment,
-			Key:         cmd.IdempotencyKey,
-			RequestHash: hash,
-			State:       IdempotencyInProgress,
-			ResourceID:  paymentID,
-			CreatedAt:   now,
-			ExpiresAt:   now.Add(s.idempotencyTTL),
+			TenantID:       cmd.TenantID,
+			Operation:      OperationCreatePayment,
+			Key:            cmd.IdempotencyKey,
+			RequestHash:    hash,
+			State:          IdempotencyInProgress,
+			ResourceID:     paymentID,
+			CreatedAt:      now,
+			ExpiresAt:      now.Add(s.idempotencyTTL),
+			OwnerID:        s.ownerID,
+			LeaseExpiresAt: &leaseUntil,
 		})
 		if err != nil {
 			return err
@@ -224,15 +245,18 @@ func (s *PaymentService) AuthorizePayment(ctx context.Context, cmd AuthorizePaym
 		found    bool
 	)
 	err = s.uow.WithinTx(ctx, func(ctx context.Context) error {
+		leaseUntil := now.Add(s.idempotencyLease)
 		existingRecord, created, err := s.idempotency.Reserve(ctx, IdempotencyRecord{
-			TenantID:    cmd.TenantID,
-			Operation:   OperationAuthorizePayment,
-			Key:         cmd.IdempotencyKey,
-			RequestHash: hash,
-			State:       IdempotencyInProgress,
-			ResourceID:  cmd.PaymentID,
-			CreatedAt:   now,
-			ExpiresAt:   now.Add(s.idempotencyTTL),
+			TenantID:       cmd.TenantID,
+			Operation:      OperationAuthorizePayment,
+			Key:            cmd.IdempotencyKey,
+			RequestHash:    hash,
+			State:          IdempotencyInProgress,
+			ResourceID:     cmd.PaymentID,
+			CreatedAt:      now,
+			ExpiresAt:      now.Add(s.idempotencyTTL),
+			OwnerID:        s.ownerID,
+			LeaseExpiresAt: &leaseUntil,
 		})
 		if err != nil {
 			return err
@@ -263,6 +287,17 @@ func (s *PaymentService) AuthorizePayment(ctx context.Context, cmd AuthorizePaym
 		if err := s.attempts.Create(ctx, attempt); err != nil {
 			return err
 		}
+		if err := s.createProviderOperation(ctx, cmd.TenantID, payment, attemptID, domain.OperationAuthorize, now, providerAuthorizePayload{
+			ProviderID: s.defaultProviderID,
+			PaymentID:  payment.ID,
+			Reference:  payment.Reference,
+			Amount: moneyPayload{
+				MinorUnits: payment.Amount.MinorUnits,
+				Currency:   string(payment.Amount.Currency),
+			},
+		}); err != nil {
+			return err
+		}
 		if err := s.history.Append(ctx, domain.StatusTransition{
 			ID:         s.ids.NewID("his"),
 			TenantID:   payment.TenantID,
@@ -287,7 +322,7 @@ func (s *PaymentService) AuthorizePayment(ctx context.Context, cmd AuthorizePaym
 
 	result, callErr := s.gateway.Authorize(ctx, providers.AuthorizeRequest{
 		ProviderID:     s.defaultProviderID,
-		IdempotencyKey: attemptID,
+		IdempotencyKey: providerIdempotencyKey(attemptID),
 		PaymentID:      reserved.ID,
 		Reference:      reserved.Reference,
 		Amount: providers.Amount{
@@ -358,6 +393,16 @@ func (s *PaymentService) CapturePayment(ctx context.Context, cmd CapturePaymentC
 		if err := s.attempts.Create(ctx, attempt); err != nil {
 			return err
 		}
+		if err := s.createProviderOperation(ctx, cmd.TenantID, payment, attemptID, domain.OperationCapture, now, providerCapturePayload{
+			ProviderID: s.defaultProviderID,
+			PaymentID:  payment.ID,
+			Amount: moneyPayload{
+				MinorUnits: payment.Amount.MinorUnits,
+				Currency:   string(payment.Amount.Currency),
+			},
+		}); err != nil {
+			return err
+		}
 		if err := s.history.Append(ctx, domain.StatusTransition{
 			ID:         s.ids.NewID("his"),
 			TenantID:   payment.TenantID,
@@ -379,7 +424,7 @@ func (s *PaymentService) CapturePayment(ctx context.Context, cmd CapturePaymentC
 
 	result, callErr := s.gateway.Capture(ctx, providers.CaptureRequest{
 		ProviderID:     s.defaultProviderID,
-		IdempotencyKey: attemptID,
+		IdempotencyKey: providerIdempotencyKey(attemptID),
 		PaymentID:      reserved.ID,
 		Amount: providers.Amount{
 			MinorUnits: reserved.Amount.MinorUnits,
@@ -458,6 +503,12 @@ func (s *PaymentService) CancelPayment(ctx context.Context, cmd PaymentOperation
 		if err := s.attempts.Create(ctx, attempt); err != nil {
 			return err
 		}
+		if err := s.createProviderOperation(ctx, cmd.TenantID, p, attemptID, domain.OperationCancel, now, providerCancelPayload{
+			ProviderID: s.defaultProviderID,
+			PaymentID:  p.ID,
+		}); err != nil {
+			return err
+		}
 		if err := s.history.Append(ctx, domain.StatusTransition{
 			ID:         s.ids.NewID("his"),
 			TenantID:   p.TenantID,
@@ -483,7 +534,7 @@ func (s *PaymentService) CancelPayment(ctx context.Context, cmd PaymentOperation
 
 	result, callErr := s.gateway.Cancel(ctx, providers.CancelRequest{
 		ProviderID:     s.defaultProviderID,
-		IdempotencyKey: attemptID,
+		IdempotencyKey: providerIdempotencyKey(attemptID),
 		PaymentID:      payment.ID,
 	})
 	attemptResult := mapProviderResult(result, callErr)
@@ -494,17 +545,45 @@ func (s *PaymentService) CancelPayment(ctx context.Context, cmd PaymentOperation
 		}, nil)
 }
 
-// attemptCompletion optionally stores the idempotent response snapshot in the
-// same transaction that settles an attempt.
-type attemptCompletion struct {
-	tenantID  string
-	operation string
-	key       string
-	presenter func(domain.PaymentIntent) (StoredResponse, error)
+func (s *PaymentService) createProviderOperation(
+	ctx context.Context,
+	tenantID string,
+	payment domain.PaymentIntent,
+	attemptID string,
+	opType domain.AttemptOperation,
+	now time.Time,
+	payload any,
+) error {
+	requestHash, err := CanonicalPayloadHash(payload)
+	if err != nil {
+		return err
+	}
+	return s.providerOps.Create(ctx, ProviderOperation{
+		ID:             s.ids.NewID("pop"),
+		TenantID:       tenantID,
+		PaymentID:      payment.ID,
+		AttemptID:      attemptID,
+		ProviderID:     s.defaultProviderID,
+		Type:           opType,
+		IdempotencyKey: providerIdempotencyKey(attemptID),
+		RequestHash:    requestHash,
+		State:          ProviderOperationPending,
+		StartedAt:      now,
+	})
 }
 
-// settleAttempt records the provider outcome of an attempt and the resulting
-// payment transition in a single short transaction.
+func (s *PaymentService) settlementDeps() settlementDeps {
+	return settlementDeps{
+		payments:    s.payments,
+		attempts:    s.attempts,
+		history:     s.history,
+		providerOps: s.providerOps,
+		idempotency: s.idempotency,
+		uow:         s.uow,
+		ids:         s.ids,
+	}
+}
+
 func (s *PaymentService) settleAttempt(
 	ctx context.Context,
 	tenantID, paymentID, attemptID, reasonPrefix string,
@@ -512,60 +591,7 @@ func (s *PaymentService) settleAttempt(
 	apply func(p *domain.PaymentIntent, r domain.AttemptResult, now time.Time) error,
 	completion *attemptCompletion,
 ) (domain.PaymentIntent, error) {
-	now := s.clock.Now()
-	var settled domain.PaymentIntent
-	err := s.uow.WithinTx(ctx, func(ctx context.Context) error {
-		payment, err := s.payments.GetForUpdate(ctx, tenantID, paymentID)
-		if err != nil {
-			return err
-		}
-		expectedVersion := payment.Version
-		from := payment.Status
-		if err := apply(&payment, result, now); err != nil {
-			return err
-		}
-		if err := s.payments.Update(ctx, payment, expectedVersion); err != nil {
-			return err
-		}
-
-		attempt, err := s.attempts.GetForUpdate(ctx, tenantID, attemptID)
-		if err != nil {
-			return err
-		}
-		if err := attempt.ApplyResult(result, now); err != nil {
-			return err
-		}
-		if err := s.attempts.Update(ctx, attempt); err != nil {
-			return err
-		}
-		if err := s.history.Append(ctx, domain.StatusTransition{
-			ID:         s.ids.NewID("his"),
-			TenantID:   payment.TenantID,
-			PaymentID:  payment.ID,
-			AttemptID:  attemptID,
-			From:       from,
-			To:         payment.Status,
-			Reason:     reasonPrefix + "_" + strings.ToLower(string(result.Status)),
-			OccurredAt: payment.UpdatedAt,
-		}); err != nil {
-			return err
-		}
-		if completion != nil {
-			response, err := completion.presenter(payment)
-			if err != nil {
-				return err
-			}
-			if err := s.idempotency.Complete(ctx, completion.tenantID, completion.operation, completion.key, response); err != nil {
-				return err
-			}
-		}
-		settled = payment
-		return nil
-	})
-	if err != nil {
-		return domain.PaymentIntent{}, err
-	}
-	return settled, nil
+	return settleAttemptTx(ctx, s.settlementDeps(), s.clock.Now(), tenantID, paymentID, attemptID, reasonPrefix, result, apply, completion)
 }
 
 // GetPayment returns a payment scoped to its tenant.

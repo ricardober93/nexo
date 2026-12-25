@@ -10,20 +10,28 @@ import (
 
 // Config holds the runtime configuration shared by cmd/api and cmd/worker.
 type Config struct {
-	DatabaseURL            string
-	HTTPAddr               string
-	DevAuthToken           string
-	DevTenantID            string
-	DefaultProviderID      string
-	StubAuthorizeOutcome   string
-	StubCaptureOutcome     string
-	StubCancelOutcome      string
-	StubFailureClass       string
-	StubAuthorizeDelay     time.Duration
-	IdempotencyWaitTimeout time.Duration
-	AutoMigrate            bool
-	LogLevel               string
-	ShutdownTimeout        time.Duration
+	DatabaseURL             string
+	HTTPAddr                string
+	DevAuthToken            string
+	DevTenantID             string
+	DefaultProviderID       string
+	StubAuthorizeOutcome    string
+	StubCaptureOutcome      string
+	StubCancelOutcome       string
+	StubFailureClass        string
+	StubAuthorizeDelay      time.Duration
+	StubStateFile           string
+	StubCrashAfterAuthorize bool
+	IdempotencyWaitTimeout  time.Duration
+	IdempotencyLease        time.Duration
+	RecoveryInterval        time.Duration
+	RecoveryBatchSize       int
+	RecoveryLease           time.Duration
+	RecoveryRetryDelay      time.Duration
+	InstanceID              string
+	AutoMigrate             bool
+	LogLevel                string
+	ShutdownTimeout         time.Duration
 }
 
 // FromEnv reads configuration from NEXO_* environment variables.
@@ -38,9 +46,16 @@ func FromEnv() (Config, error) {
 		StubCaptureOutcome:     getenv("NEXO_STUB_CAPTURE_OUTCOME", "SUCCEEDED"),
 		StubCancelOutcome:      getenv("NEXO_STUB_CANCEL_OUTCOME", "SUCCEEDED"),
 		StubFailureClass:       getenv("NEXO_STUB_FAILURE_CLASS", "DECLINED"),
+		StubStateFile:          getenv("NEXO_STUB_STATE_FILE", ""),
+		InstanceID:             getenv("NEXO_INSTANCE_ID", "nexo-local"),
 		LogLevel:               getenv("NEXO_LOG_LEVEL", "info"),
 		ShutdownTimeout:        10 * time.Second,
 		IdempotencyWaitTimeout: 5 * time.Second,
+		IdempotencyLease:       60 * time.Second,
+		RecoveryInterval:       5 * time.Second,
+		RecoveryBatchSize:      50,
+		RecoveryLease:          30 * time.Second,
+		RecoveryRetryDelay:     5 * time.Second,
 	}
 
 	auto, err := strconv.ParseBool(getenv("NEXO_AUTO_MIGRATE", "true"))
@@ -48,6 +63,16 @@ func FromEnv() (Config, error) {
 		return Config{}, fmt.Errorf("NEXO_AUTO_MIGRATE: %w", err)
 	}
 	cfg.AutoMigrate = auto
+
+	crash, err := strconv.ParseBool(getenv("NEXO_STUB_CRASH_AFTER_AUTHORIZE", "false"))
+	if err != nil {
+		return Config{}, fmt.Errorf("NEXO_STUB_CRASH_AFTER_AUTHORIZE: %w", err)
+	}
+	cfg.StubCrashAfterAuthorize = crash
+
+	if cfg.RecoveryBatchSize, err = intEnv("NEXO_RECOVERY_BATCH_SIZE", cfg.RecoveryBatchSize); err != nil {
+		return Config{}, err
+	}
 
 	if cfg.ShutdownTimeout, err = durationMillisEnv("NEXO_SHUTDOWN_TIMEOUT_MS", cfg.ShutdownTimeout, false); err != nil {
 		return Config{}, err
@@ -58,6 +83,18 @@ func FromEnv() (Config, error) {
 	if cfg.StubAuthorizeDelay, err = durationMillisEnv("NEXO_STUB_AUTHORIZE_DELAY_MS", 0, true); err != nil {
 		return Config{}, err
 	}
+	if cfg.IdempotencyLease, err = durationMillisEnv("NEXO_IDEMPOTENCY_LEASE_MS", cfg.IdempotencyLease, false); err != nil {
+		return Config{}, err
+	}
+	if cfg.RecoveryInterval, err = durationMillisEnv("NEXO_RECOVERY_INTERVAL_MS", cfg.RecoveryInterval, false); err != nil {
+		return Config{}, err
+	}
+	if cfg.RecoveryLease, err = durationMillisEnv("NEXO_RECOVERY_LEASE_MS", cfg.RecoveryLease, false); err != nil {
+		return Config{}, err
+	}
+	if cfg.RecoveryRetryDelay, err = durationMillisEnv("NEXO_RECOVERY_RETRY_DELAY_MS", cfg.RecoveryRetryDelay, false); err != nil {
+		return Config{}, err
+	}
 
 	if cfg.DevAuthToken == "" || cfg.DevTenantID == "" {
 		return Config{}, fmt.Errorf("NEXO_DEV_AUTH_TOKEN and NEXO_DEV_TENANT_ID must not be empty")
@@ -65,7 +102,25 @@ func FromEnv() (Config, error) {
 	if cfg.DatabaseURL == "" {
 		return Config{}, fmt.Errorf("NEXO_DATABASE_URL must not be empty")
 	}
+	if cfg.InstanceID == "" {
+		return Config{}, fmt.Errorf("NEXO_INSTANCE_ID must not be empty")
+	}
+	if cfg.RecoveryBatchSize <= 0 {
+		return Config{}, fmt.Errorf("NEXO_RECOVERY_BATCH_SIZE must be positive")
+	}
 	return cfg, nil
+}
+
+func intEnv(key string, fallback int) (int, error) {
+	raw, ok := os.LookupEnv(key)
+	if !ok || raw == "" {
+		return fallback, nil
+	}
+	value, err := strconv.Atoi(raw)
+	if err != nil || value <= 0 {
+		return 0, fmt.Errorf("%s: invalid value %q", key, raw)
+	}
+	return value, nil
 }
 
 func durationMillisEnv(key string, fallback time.Duration, allowZero bool) (time.Duration, error) {

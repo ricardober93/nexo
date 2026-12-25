@@ -9,9 +9,16 @@ import (
 	"syscall"
 	"time"
 
+	paymenthttp "github.com/ricardober93/nexo/internal/payments/adapters/http"
+	paymentpostgres "github.com/ricardober93/nexo/internal/payments/adapters/postgres"
+	"github.com/ricardober93/nexo/internal/payments/application"
+	"github.com/ricardober93/nexo/internal/platform/clock"
 	"github.com/ricardober93/nexo/internal/platform/config"
 	"github.com/ricardober93/nexo/internal/platform/httpserver"
+	"github.com/ricardober93/nexo/internal/platform/idgen"
 	"github.com/ricardober93/nexo/internal/platform/postgres"
+	"github.com/ricardober93/nexo/internal/providers/adapters/stub"
+	"github.com/ricardober93/nexo/migrations"
 )
 
 func main() {
@@ -37,8 +44,121 @@ func run() error {
 	}
 	defer pool.Close()
 
-	logger.Info("worker_started", "message", "no background jobs are registered in this phase")
+	if cfg.AutoMigrate {
+		if err := migrations.Up(ctx, cfg.DatabaseURL); err != nil {
+			return err
+		}
+	}
+
+	gateway, err := buildStubGateway(cfg)
+	if err != nil {
+		return err
+	}
+	metrics := application.NewIdempotencyMetrics()
+	recovery, err := application.NewRecoveryService(application.RecoveryDependencies{
+		Idempotency:        paymentpostgres.NewIdempotencyStore(pool),
+		ProviderOperations: paymentpostgres.NewProviderOperationRepository(pool),
+		Payments:           paymentpostgres.NewPaymentRepository(pool),
+		Attempts:           paymentpostgres.NewAttemptRepository(pool),
+		History:            paymentpostgres.NewHistoryRepository(pool),
+		Gateway:            gateway,
+		UnitOfWork:         postgres.NewUnitOfWork(pool),
+		Clock:              clock.System{},
+		IDs:                idgen.UUIDv7{},
+		Presenter:          paymenthttp.Presenter{},
+		OwnerID:            fmt.Sprintf("%s-worker-%d", cfg.InstanceID, os.Getpid()),
+		LeaseTTL:           cfg.RecoveryLease,
+		RetryDelay:         cfg.RecoveryRetryDelay,
+		Metrics:            metrics,
+	})
+	if err != nil {
+		return err
+	}
+
+	logger.Info("worker_started",
+		"recovery_interval_ms", cfg.RecoveryInterval.Milliseconds(),
+		"recovery_batch_size", cfg.RecoveryBatchSize,
+	)
+
+	runCtx, cancelRun := context.WithCancel(context.Background())
+	defer cancelRun()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(cfg.RecoveryInterval)
+		defer ticker.Stop()
+		for {
+			runRecovery(runCtx, recovery, metrics, logger, cfg.RecoveryBatchSize)
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+
 	<-ctx.Done()
+	logger.Info("worker_stopping", "timeout_ms", cfg.ShutdownTimeout.Milliseconds())
+	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
+	defer cancelShutdown()
+	select {
+	case <-done:
+	case <-shutdownCtx.Done():
+		cancelRun()
+		<-done
+	}
 	logger.Info("worker_stopped")
 	return nil
+}
+
+func runRecovery(
+	ctx context.Context,
+	recovery *application.RecoveryService,
+	metrics *application.IdempotencyMetrics,
+	logger interface {
+		Info(msg string, args ...any)
+		Error(msg string, args ...any)
+	},
+	batchSize int,
+) {
+	report, err := recovery.RecoverPending(ctx, batchSize)
+	if err != nil {
+		if ctx.Err() != nil {
+			return
+		}
+		logger.Error("recovery_failed", "error", err)
+		return
+	}
+	if report.Scanned == 0 {
+		return
+	}
+	snapshot := metrics.Snapshot()
+	logger.Info("recovery_run",
+		"scanned", report.Scanned,
+		"completed", report.Completed,
+		"retried", report.Retried,
+		"still_unknown", report.StillUnknown,
+		"keys_in_progress", snapshot.KeysInProgress,
+		"keys_recovered", snapshot.KeysRecovered,
+		"keys_retried", snapshot.KeysRetried,
+		"keys_still_unknown", snapshot.KeysStillUnknown,
+	)
+}
+
+func buildStubGateway(cfg config.Config) (*stub.Gateway, error) {
+	gateway, err := stub.NewConfigured(
+		cfg.StubAuthorizeOutcome,
+		cfg.StubCaptureOutcome,
+		cfg.StubCancelOutcome,
+		cfg.StubFailureClass,
+	)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.StubStateFile != "" {
+		if err := gateway.EnableStateFile(cfg.StubStateFile); err != nil {
+			return nil, err
+		}
+	}
+	return gateway, nil
 }

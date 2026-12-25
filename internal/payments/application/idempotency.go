@@ -22,6 +22,7 @@ const (
 	maxIdempotencyKeyLength       = 255
 	defaultIdempotencyWaitTimeout = 5 * time.Second
 	defaultIdempotencyRecordTTL   = 24 * time.Hour
+	defaultIdempotencyLease       = 60 * time.Second
 )
 
 // Idempotency port errors.
@@ -55,6 +56,9 @@ type IdempotencyRecord struct {
 	CreatedAt           time.Time
 	CompletedAt         *time.Time
 	ExpiresAt           time.Time
+	OwnerID             string
+	LeaseExpiresAt      *time.Time
+	Attempts            int
 }
 
 // StoredResponse is the response snapshot replayed for duplicate requests.
@@ -70,6 +74,14 @@ type IdempotencyStore interface {
 	Complete(ctx context.Context, tenantID, operation, key string, resp StoredResponse) error
 	Get(ctx context.Context, tenantID, operation, key string) (IdempotencyRecord, error)
 	WaitForCompletion(ctx context.Context, tenantID, operation, key string, until time.Time) (IdempotencyRecord, error)
+	// ClaimExpired atomically leases up to limit IN_PROGRESS records whose
+	// lease expired (or was never set), increments their attempts and returns
+	// them owned by ownerID until leaseExpiresAt.
+	ClaimExpired(ctx context.Context, now time.Time, ownerID string, leaseExpiresAt time.Time, limit int) ([]IdempotencyRecord, error)
+	// Release renews the lease of a record only when it is still owned by
+	// ownerID, so a worker never overwrites a lease claimed by another one.
+	Release(ctx context.Context, tenantID, operation, key, ownerID string, leaseExpiresAt time.Time) error
+	CountInProgress(ctx context.Context) (int64, error)
 }
 
 // PaymentPresenter renders a payment into the response snapshot stored for

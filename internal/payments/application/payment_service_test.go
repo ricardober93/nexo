@@ -166,6 +166,10 @@ type fakeGateway struct {
 	cancelCalls      []providers.CancelRequest
 	cancelResults    []providers.OperationResult
 	cancelErrs       []error
+	statusCalls      []providers.StatusRequest
+	statusResults    []providers.OperationResult
+	statusErrs       []error
+	statusHook       func()
 	txOpen           *int
 	txOpenDuringCall []int
 }
@@ -217,6 +221,26 @@ func (g *fakeGateway) Cancel(_ context.Context, req providers.CancelRequest) (pr
 	}
 	if idx < len(g.cancelErrs) {
 		err = g.cancelErrs[idx]
+	}
+	return result, err
+}
+
+func (g *fakeGateway) GetStatus(_ context.Context, req providers.StatusRequest) (providers.OperationResult, error) {
+	idx := len(g.statusCalls)
+	g.statusCalls = append(g.statusCalls, req)
+	g.recordTx()
+	if g.statusHook != nil {
+		hook := g.statusHook
+		g.statusHook = nil
+		hook()
+	}
+	var result providers.OperationResult
+	var err error
+	if idx < len(g.statusResults) {
+		result = g.statusResults[idx]
+	}
+	if idx < len(g.statusErrs) {
+		err = g.statusErrs[idx]
 	}
 	return result, err
 }
@@ -277,6 +301,8 @@ func (s *fakeIdempotencyStore) Complete(_ context.Context, tenantID, operation, 
 	rec.ResponseContentType = resp.ContentType
 	rec.ResponseBody = append([]byte(nil), resp.Body...)
 	rec.CompletedAt = &completedAt
+	rec.OwnerID = ""
+	rec.LeaseExpiresAt = nil
 	s.items[storageKey] = rec
 	return nil
 }
@@ -287,6 +313,64 @@ func (s *fakeIdempotencyStore) Get(_ context.Context, tenantID, operation, key s
 		return IdempotencyRecord{}, ErrIdempotencyRecordNotFound
 	}
 	return rec, nil
+}
+
+func (s *fakeIdempotencyStore) ClaimExpired(_ context.Context, now time.Time, ownerID string, leaseExpiresAt time.Time, limit int) ([]IdempotencyRecord, error) {
+	var candidates []IdempotencyRecord
+	for _, rec := range s.items {
+		if rec.State != IdempotencyInProgress {
+			continue
+		}
+		if rec.LeaseExpiresAt != nil && rec.LeaseExpiresAt.After(now) {
+			continue
+		}
+		candidates = append(candidates, rec)
+	}
+	sort.Slice(candidates, func(i, j int) bool {
+		if !candidates[i].CreatedAt.Equal(candidates[j].CreatedAt) {
+			return candidates[i].CreatedAt.Before(candidates[j].CreatedAt)
+		}
+		return candidates[i].Key < candidates[j].Key
+	})
+	if limit > 0 && len(candidates) > limit {
+		candidates = candidates[:limit]
+	}
+	out := make([]IdempotencyRecord, 0, len(candidates))
+	for _, rec := range candidates {
+		rec.OwnerID = ownerID
+		lease := leaseExpiresAt
+		rec.LeaseExpiresAt = &lease
+		rec.Attempts++
+		s.items[idempotencyStorageKey(rec.TenantID, rec.Operation, rec.Key)] = rec
+		out = append(out, rec)
+	}
+	return out, nil
+}
+
+func (s *fakeIdempotencyStore) Release(_ context.Context, tenantID, operation, key, ownerID string, leaseExpiresAt time.Time) error {
+	storageKey := idempotencyStorageKey(tenantID, operation, key)
+	rec, ok := s.items[storageKey]
+	if !ok {
+		return ErrIdempotencyRecordNotFound
+	}
+	if rec.State != IdempotencyInProgress || rec.OwnerID != ownerID {
+		return nil
+	}
+	lease := leaseExpiresAt
+	rec.OwnerID = ""
+	rec.LeaseExpiresAt = &lease
+	s.items[storageKey] = rec
+	return nil
+}
+
+func (s *fakeIdempotencyStore) CountInProgress(_ context.Context) (int64, error) {
+	var count int64
+	for _, rec := range s.items {
+		if rec.State == IdempotencyInProgress {
+			count++
+		}
+	}
+	return count, nil
 }
 
 func (s *fakeIdempotencyStore) WaitForCompletion(ctx context.Context, tenantID, operation, key string, _ time.Time) (IdempotencyRecord, error) {
@@ -313,6 +397,51 @@ func (s *fakeIdempotencyStore) WaitForCompletion(ctx context.Context, tenantID, 
 	return rec, nil
 }
 
+type fakeProviderOperations struct {
+	items map[string]ProviderOperation
+}
+
+func newFakeProviderOperations() *fakeProviderOperations {
+	return &fakeProviderOperations{items: map[string]ProviderOperation{}}
+}
+
+func providerOpKey(tenantID, attemptID string) string { return tenantID + "/" + attemptID }
+
+func (r *fakeProviderOperations) Create(_ context.Context, op ProviderOperation) error {
+	key := providerOpKey(op.TenantID, op.AttemptID)
+	if _, ok := r.items[key]; ok {
+		return fmt.Errorf("duplicate provider operation %s", op.AttemptID)
+	}
+	r.items[key] = op
+	return nil
+}
+
+func (r *fakeProviderOperations) FinishByAttempt(_ context.Context, tenantID, attemptID string, state ProviderOperationState, providerReference, errorClass string, finishedAt time.Time) error {
+	key := providerOpKey(tenantID, attemptID)
+	op, ok := r.items[key]
+	if !ok {
+		return nil
+	}
+	if op.State != ProviderOperationPending {
+		return nil
+	}
+	op.State = state
+	op.ProviderReference = providerReference
+	op.ErrorClass = errorClass
+	finished := finishedAt
+	op.FinishedAt = &finished
+	r.items[key] = op
+	return nil
+}
+
+func (r *fakeProviderOperations) GetByAttempt(_ context.Context, tenantID, attemptID string) (ProviderOperation, error) {
+	op, ok := r.items[providerOpKey(tenantID, attemptID)]
+	if !ok {
+		return ProviderOperation{}, ErrProviderOperationNotFound
+	}
+	return op, nil
+}
+
 type harness struct {
 	service     *PaymentService
 	payments    *fakePayments
@@ -324,6 +453,7 @@ type harness struct {
 	ids         *seqIDs
 	gateway     *fakeGateway
 	idempotency *fakeIdempotencyStore
+	providerOps *fakeProviderOperations
 	keySeq      int
 }
 
@@ -341,6 +471,7 @@ func newHarness(t *testing.T) *harness {
 		ids:         &seqIDs{},
 		gateway:     gateway,
 		idempotency: newFakeIdempotencyStore(),
+		providerOps: newFakeProviderOperations(),
 	}
 	service, err := NewPaymentService(Dependencies{
 		Payments:               h.payments,
@@ -353,8 +484,10 @@ func newHarness(t *testing.T) *harness {
 		Gateway:                gateway,
 		DefaultProviderID:      "stub",
 		Idempotency:            h.idempotency,
+		ProviderOperations:     h.providerOps,
 		Presenter:              fakePresenter{},
 		IdempotencyWaitTimeout: 5 * time.Second,
+		IdempotencyLease:       time.Minute,
 	})
 	if err != nil {
 		t.Fatalf("NewPaymentService() unexpected error = %v", err)

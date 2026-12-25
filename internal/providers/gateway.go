@@ -12,6 +12,9 @@ const (
 	StatusSucceeded = "SUCCEEDED"
 	StatusFailed    = "FAILED"
 	StatusUnknown   = "UNKNOWN"
+	// StatusNotFound is the answer to a status query when the provider has no
+	// record of the idempotency key, meaning no external effect happened.
+	StatusNotFound = "NOT_FOUND"
 )
 
 // Failure classes that explain why an operation did not succeed.
@@ -57,6 +60,14 @@ type Gateway interface {
 	Authorize(ctx context.Context, req AuthorizeRequest) (OperationResult, error)
 	Capture(ctx context.Context, req CaptureRequest) (OperationResult, error)
 	Cancel(ctx context.Context, req CancelRequest) (OperationResult, error)
+	GetStatus(ctx context.Context, req StatusRequest) (OperationResult, error)
+}
+
+// StatusRequest asks a provider for the outcome of an operation identified by
+// the same idempotency key used for the original call.
+type StatusRequest struct {
+	ProviderID     string
+	IdempotencyKey string
 }
 
 // Amount is an integer amount in minor units of an ISO 4217 currency.

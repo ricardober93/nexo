@@ -28,9 +28,10 @@ import (
 )
 
 var (
-	dbURL      string
-	apiBinary  string
-	openAPIDoc *openapi3.T
+	dbURL        string
+	apiBinary    string
+	workerBinary string
+	openAPIDoc   *openapi3.T
 )
 
 func TestMain(m *testing.M) {
@@ -82,6 +83,16 @@ func runTests(m *testing.M) int {
 	build.Stderr = os.Stderr
 	if err := build.Run(); err != nil {
 		fmt.Fprintln(os.Stderr, "build api binary:", err)
+		return 1
+	}
+
+	workerBinary = filepath.Join(tmpDir, "nexo-worker")
+	buildWorker := exec.Command("go", "build", "-o", workerBinary, "./cmd/worker")
+	buildWorker.Dir = root
+	buildWorker.Stdout = os.Stdout
+	buildWorker.Stderr = os.Stderr
+	if err := buildWorker.Run(); err != nil {
+		fmt.Fprintln(os.Stderr, "build worker binary:", err)
 		return 1
 	}
 
@@ -211,6 +222,61 @@ func startAPI(t *testing.T, tenantID string, extraEnv ...string) *apiClient {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
+}
+
+type workerProcess struct {
+	cmd      *exec.Cmd
+	logs     *syncBuffer
+	done     chan error
+	stopOnce sync.Once
+	exitErr  error
+}
+
+func startWorker(t *testing.T, extraEnv ...string) *workerProcess {
+	t.Helper()
+
+	cmd := exec.Command(workerBinary)
+	out := &syncBuffer{}
+	cmd.Stdout = out
+	cmd.Stderr = out
+	cmd.Env = append(os.Environ(),
+		"NEXO_DATABASE_URL="+dbURL,
+		"NEXO_AUTO_MIGRATE=false",
+		"NEXO_LOG_LEVEL=error",
+	)
+	cmd.Env = append(cmd.Env, extraEnv...)
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start worker: %v", err)
+	}
+
+	w := &workerProcess{cmd: cmd, logs: out, done: make(chan error, 1)}
+	go func() { w.done <- cmd.Wait() }()
+
+	t.Cleanup(func() {
+		_ = w.stop()
+		if t.Failed() {
+			t.Logf("worker logs:\n%s", out.String())
+		}
+	})
+	return w
+}
+
+// stop terminates the worker with SIGTERM and waits for it to exit. It is safe
+// to call multiple times and returns the exit error of the first stop.
+func (w *workerProcess) stop() error {
+	w.stopOnce.Do(func() {
+		if w.cmd.Process == nil {
+			return
+		}
+		_ = w.cmd.Process.Signal(syscall.SIGTERM)
+		select {
+		case w.exitErr = <-w.done:
+		case <-time.After(5 * time.Second):
+			_ = w.cmd.Process.Kill()
+			w.exitErr = <-w.done
+		}
+	})
+	return w.exitErr
 }
 
 func uniqueTenantID(t *testing.T) string {
@@ -491,6 +557,40 @@ func scalarInt(t *testing.T, query string, args ...any) int {
 		t.Fatalf("query %q: %v", query, err)
 	}
 	return value
+}
+
+func scalarString(t *testing.T, query string, args ...any) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	pool, err := pgxpool.New(ctx, dbURL)
+	if err != nil {
+		t.Fatalf("connect db: %v", err)
+	}
+	defer pool.Close()
+
+	var value string
+	if err := pool.QueryRow(ctx, query, args...).Scan(&value); err != nil {
+		t.Fatalf("query %q: %v", query, err)
+	}
+	return value
+}
+
+func execSQL(t *testing.T, query string, args ...any) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	pool, err := pgxpool.New(ctx, dbURL)
+	if err != nil {
+		t.Fatalf("connect db: %v", err)
+	}
+	defer pool.Close()
+
+	if _, err := pool.Exec(ctx, query, args...); err != nil {
+		t.Fatalf("exec %q: %v", query, err)
+	}
 }
 
 type requestSpec struct {
