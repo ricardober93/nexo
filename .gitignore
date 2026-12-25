@@ -1,0 +1,23 @@
+# Binarios y artefactos de build
+/bin/
+/dist/
+*.test
+*.out
+coverage.*
+
+# Entorno local
+.env
+.env.*
+!.env.example
+
+# Herramientas y dependencias
+node_modules/
+.tools/
+
+# Metadatos de macOS en volumenes no nativos
+._*
+.DS_Store
+
+# Editores
+.idea/
+.vscode/

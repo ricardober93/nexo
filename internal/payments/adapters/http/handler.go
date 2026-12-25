@@ -1,0 +1,210 @@
+package paymenthttp
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"strconv"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/ricardober93/nexo/internal/payments/application"
+	"github.com/ricardober93/nexo/internal/payments/domain"
+	"github.com/ricardober93/nexo/internal/platform/auth"
+	"github.com/ricardober93/nexo/internal/platform/httpserver"
+	"github.com/ricardober93/nexo/internal/platform/problem"
+)
+
+const (
+	maxBodyBytes = 1 << 20
+	minLimit     = 1
+	maxLimit     = 100
+)
+
+// Handler exposes the payments use cases over HTTP.
+type Handler struct {
+	service *application.PaymentService
+	logger  *slog.Logger
+}
+
+// NewHandler builds the HTTP handler.
+func NewHandler(service *application.PaymentService, logger *slog.Logger) *Handler {
+	return &Handler{service: service, logger: logger}
+}
+
+// Register adds the payment routes to the given router.
+func (h *Handler) Register(r chi.Router) {
+	r.Post("/payments", h.createPayment)
+	r.Get("/payments/{id}", h.getPayment)
+	r.Post("/payments/{id}/authorize", h.authorizePayment)
+	r.Get("/payments/{id}/attempts", h.listAttempts)
+}
+
+func (h *Handler) createPayment(w http.ResponseWriter, r *http.Request) {
+	principal, ok := auth.PrincipalFrom(r.Context())
+	if !ok {
+		writeUnauthorized(w, r)
+		return
+	}
+
+	var req createPaymentRequest
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeProblem(w, r, http.StatusBadRequest, "INVALID_REQUEST", "Invalid request", err.Error())
+		return
+	}
+
+	amount, err := domain.NewMoney(req.Amount.MinorUnits, req.Amount.Currency)
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+
+	payment, err := h.service.CreatePayment(r.Context(), application.CreatePaymentCommand{
+		TenantID:   principal.TenantID,
+		MerchantID: req.MerchantID,
+		Reference:  req.Reference,
+		Amount:     amount,
+	})
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+
+	w.Header().Set("Location", "/v1/payments/"+payment.ID)
+	writeJSON(w, http.StatusCreated, toPaymentResponse(payment))
+}
+
+func (h *Handler) getPayment(w http.ResponseWriter, r *http.Request) {
+	principal, ok := auth.PrincipalFrom(r.Context())
+	if !ok {
+		writeUnauthorized(w, r)
+		return
+	}
+
+	payment, err := h.service.GetPayment(r.Context(), principal.TenantID, chi.URLParam(r, "id"))
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, toPaymentResponse(payment))
+}
+
+func (h *Handler) authorizePayment(w http.ResponseWriter, r *http.Request) {
+	principal, ok := auth.PrincipalFrom(r.Context())
+	if !ok {
+		writeUnauthorized(w, r)
+		return
+	}
+
+	payment, err := h.service.AuthorizePayment(r.Context(), application.AuthorizePaymentCommand{
+		TenantID:  principal.TenantID,
+		PaymentID: chi.URLParam(r, "id"),
+	})
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+
+	status := http.StatusOK
+	if payment.Status == domain.PaymentUnknown || payment.Status == domain.PaymentProcessing {
+		status = http.StatusAccepted
+	}
+	writeJSON(w, status, toPaymentResponse(payment))
+}
+
+func (h *Handler) listAttempts(w http.ResponseWriter, r *http.Request) {
+	principal, ok := auth.PrincipalFrom(r.Context())
+	if !ok {
+		writeUnauthorized(w, r)
+		return
+	}
+
+	limit := 0
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed < minLimit || parsed > maxLimit {
+			writeProblem(w, r, http.StatusBadRequest, "INVALID_REQUEST", "Invalid request", "limit must be an integer between 1 and 100")
+			return
+		}
+		limit = parsed
+	}
+
+	page, err := h.service.ListAttempts(r.Context(), application.ListAttemptsQuery{
+		TenantID:  principal.TenantID,
+		PaymentID: chi.URLParam(r, "id"),
+		Cursor:    r.URL.Query().Get("cursor"),
+		Limit:     limit,
+	})
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, toAttemptsPageResponse(page))
+}
+
+func (h *Handler) writeError(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case errors.Is(err, application.ErrPaymentNotFound), errors.Is(err, application.ErrAttemptNotFound):
+		writeProblem(w, r, http.StatusNotFound, "NOT_FOUND", "Resource not found", "the requested resource does not exist")
+	case errors.Is(err, application.ErrMerchantNotFound):
+		writeProblem(w, r, http.StatusUnprocessableEntity, "VALIDATION_ERROR", "Validation failed", "merchant does not exist for this tenant")
+	case errors.Is(err, application.ErrInvalidCursor):
+		writeProblem(w, r, http.StatusBadRequest, "INVALID_REQUEST", "Invalid request", "cursor is invalid")
+	case errors.Is(err, application.ErrVersionConflict):
+		writeProblem(w, r, http.StatusConflict, "STATE_CONFLICT", "Concurrent modification", "the resource was modified concurrently")
+	case errors.Is(err, domain.ErrInvalidTransition):
+		writeProblem(w, r, http.StatusConflict, "STATE_CONFLICT", "Invalid state transition", err.Error())
+	case errors.Is(err, domain.ErrInvalidArgument),
+		errors.Is(err, domain.ErrInvalidAmount),
+		errors.Is(err, domain.ErrUnsupportedCurrency),
+		errors.Is(err, domain.ErrCurrencyMismatch),
+		errors.Is(err, domain.ErrAmountOverflow),
+		errors.Is(err, domain.ErrInsufficientAmount),
+		errors.Is(err, domain.ErrInvalidAttemptResult):
+		writeProblem(w, r, http.StatusUnprocessableEntity, "VALIDATION_ERROR", "Validation failed", err.Error())
+	default:
+		h.logger.Error("unhandled_error",
+			"request_id", httpserver.RequestIDFrom(r.Context()),
+			"error", err,
+		)
+		writeProblem(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Internal server error", "an unexpected error occurred")
+	}
+}
+
+func writeJSON(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(payload)
+}
+
+func writeProblem(w http.ResponseWriter, r *http.Request, status int, code, title, detail string) {
+	problem.Write(w, r, problem.Problem{
+		Status: status,
+		Code:   code,
+		Title:  title,
+		Detail: detail,
+	})
+}
+
+func writeUnauthorized(w http.ResponseWriter, r *http.Request) {
+	writeProblem(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "Unauthorized", "missing or invalid bearer token")
+}
+
+func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) error {
+	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		if errors.Is(err, io.EOF) {
+			return errors.New("request body is required")
+		}
+		return fmt.Errorf("invalid JSON body: %w", err)
+	}
+	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return errors.New("request body must contain a single JSON object")
+	}
+	return nil
+}

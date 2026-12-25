@@ -1,0 +1,98 @@
+// Package paymentpostgres implements the payment repositories declared by the
+// application layer over PostgreSQL.
+package paymentpostgres
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/ricardober93/nexo/internal/payments/adapters/postgres/paymentstore"
+	"github.com/ricardober93/nexo/internal/payments/application"
+	"github.com/ricardober93/nexo/internal/payments/domain"
+	"github.com/ricardober93/nexo/internal/platform/postgres"
+)
+
+// PaymentRepository persists payment intents.
+type PaymentRepository struct {
+	pool *pgxpool.Pool
+}
+
+// NewPaymentRepository builds a repository over a pgx pool.
+func NewPaymentRepository(pool *pgxpool.Pool) *PaymentRepository {
+	return &PaymentRepository{pool: pool}
+}
+
+func (r *PaymentRepository) queries(ctx context.Context) *paymentstore.Queries {
+	return paymentstore.New(postgres.Querier(ctx, r.pool))
+}
+
+// Create inserts a new payment intent.
+func (r *PaymentRepository) Create(ctx context.Context, p domain.PaymentIntent) error {
+	err := r.queries(ctx).CreatePayment(ctx, paymentstore.CreatePaymentParams{
+		ID:            p.ID,
+		TenantID:      p.TenantID,
+		MerchantID:    p.MerchantID,
+		AmountMinor:   p.Amount.MinorUnits,
+		Currency:      string(p.Amount.Currency),
+		Status:        string(p.Status),
+		CapturedMinor: p.CapturedAmount.MinorUnits,
+		RefundedMinor: p.RefundedAmount.MinorUnits,
+		Reference:     p.Reference,
+		Version:       p.Version,
+		CreatedAt:     p.CreatedAt,
+		UpdatedAt:     p.UpdatedAt,
+	})
+	if err != nil {
+		return fmt.Errorf("create payment: %w", err)
+	}
+	return nil
+}
+
+// Get returns a payment scoped to its tenant.
+func (r *PaymentRepository) Get(ctx context.Context, tenantID, id string) (domain.PaymentIntent, error) {
+	row, err := r.queries(ctx).GetPayment(ctx, paymentstore.GetPaymentParams{TenantID: tenantID, ID: id})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.PaymentIntent{}, application.ErrPaymentNotFound
+	}
+	if err != nil {
+		return domain.PaymentIntent{}, fmt.Errorf("get payment: %w", err)
+	}
+	return toDomainPayment(row), nil
+}
+
+// GetForUpdate locks and returns a payment inside the current transaction.
+func (r *PaymentRepository) GetForUpdate(ctx context.Context, tenantID, id string) (domain.PaymentIntent, error) {
+	row, err := r.queries(ctx).GetPaymentForUpdate(ctx, paymentstore.GetPaymentForUpdateParams{TenantID: tenantID, ID: id})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.PaymentIntent{}, application.ErrPaymentNotFound
+	}
+	if err != nil {
+		return domain.PaymentIntent{}, fmt.Errorf("lock payment: %w", err)
+	}
+	return toDomainPayment(row), nil
+}
+
+// Update applies an optimistic-concurrency update.
+func (r *PaymentRepository) Update(ctx context.Context, p domain.PaymentIntent, expectedVersion int64) error {
+	affected, err := r.queries(ctx).UpdatePayment(ctx, paymentstore.UpdatePaymentParams{
+		TenantID:      p.TenantID,
+		ID:            p.ID,
+		Status:        string(p.Status),
+		CapturedMinor: p.CapturedAmount.MinorUnits,
+		RefundedMinor: p.RefundedAmount.MinorUnits,
+		Version:       p.Version,
+		UpdatedAt:     p.UpdatedAt,
+		Version_2:     expectedVersion,
+	})
+	if err != nil {
+		return fmt.Errorf("update payment: %w", err)
+	}
+	if affected == 0 {
+		return application.ErrVersionConflict
+	}
+	return nil
+}

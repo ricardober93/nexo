@@ -1,0 +1,333 @@
+openapi: 3.1.0
+info:
+  title: Nexo Payment Orchestration API
+  version: 0.1.0
+  description: |
+    API sandbox de Nexo. No procesa dinero real ni almacena PAN o CVV.
+    Los errores siguen RFC 9457 con Content-Type application/problem+json.
+servers:
+  - url: http://localhost:8080
+paths:
+  /healthz:
+    get:
+      operationId: healthz
+      summary: Sonda de vida
+      security: []
+      responses:
+        '200':
+          description: El proceso esta vivo
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+  /readyz:
+    get:
+      operationId: readyz
+      summary: Sonda de disponibilidad
+      security: []
+      responses:
+        '200':
+          description: El proceso puede atender trafico
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+        '503':
+          $ref: '#/components/responses/Problem'
+  /v1/payments:
+    post:
+      operationId: createPayment
+      summary: Crea una intencion de pago en estado CREATED
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreatePaymentRequest'
+      responses:
+        '201':
+          description: Pago creado
+          headers:
+            Location:
+              description: Ruta del pago creado
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Payment'
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '422':
+          $ref: '#/components/responses/Problem'
+        '500':
+          $ref: '#/components/responses/Problem'
+  /v1/payments/{id}:
+    get:
+      operationId: getPayment
+      summary: Consulta un pago del tenant autenticado
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PaymentId'
+      responses:
+        '200':
+          description: Pago encontrado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Payment'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '500':
+          $ref: '#/components/responses/Problem'
+  /v1/payments/{id}/authorize:
+    post:
+      operationId: authorizePayment
+      summary: Solicita la autorizacion del pago
+      description: |
+        Devuelve 200 cuando el pago alcanza un estado definitivo (AUTHORIZED o FAILED)
+        y 202 cuando el resultado es incierto (UNKNOWN o PROCESSING).
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PaymentId'
+      responses:
+        '200':
+          description: Resultado definitivo de la autorizacion
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Payment'
+        '202':
+          description: Resultado pendiente o incierto
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Payment'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '409':
+          $ref: '#/components/responses/Problem'
+        '422':
+          $ref: '#/components/responses/Problem'
+        '500':
+          $ref: '#/components/responses/Problem'
+  /v1/payments/{id}/attempts:
+    get:
+      operationId: listPaymentAttempts
+      summary: Lista los intentos externos de un pago en orden cronologico
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PaymentId'
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Pagina de intentos
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AttemptsPage'
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '500':
+          $ref: '#/components/responses/Problem'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: Token de desarrollo en la fase 1; OIDC/JWT y API keys llegan en multi-tenant-security.
+  parameters:
+    PaymentId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        minLength: 1
+    Cursor:
+      name: cursor
+      in: query
+      required: false
+      schema:
+        type: string
+    Limit:
+      name: limit
+      in: query
+      required: false
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+  responses:
+    Problem:
+      description: Error RFC 9457
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+  schemas:
+    Health:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status:
+          type: string
+    Money:
+      type: object
+      additionalProperties: false
+      required: [minor_units, currency]
+      properties:
+        minor_units:
+          type: integer
+          format: int64
+          minimum: 0
+        currency:
+          type: string
+          pattern: '^[A-Z]{3}$'
+    CreatePaymentRequest:
+      type: object
+      additionalProperties: false
+      required: [merchant_id, amount]
+      properties:
+        merchant_id:
+          type: string
+          minLength: 1
+        amount:
+          $ref: '#/components/schemas/Money'
+        reference:
+          type: string
+          maxLength: 255
+    PaymentStatus:
+      type: string
+      enum:
+        - CREATED
+        - PROCESSING
+        - AUTHORIZED
+        - CAPTURED
+        - FAILED
+        - CANCELED
+        - UNKNOWN
+        - PARTIALLY_REFUNDED
+        - REFUNDED
+    Payment:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - merchant_id
+        - amount
+        - status
+        - captured_amount
+        - refunded_amount
+        - reference
+        - version
+        - created_at
+        - updated_at
+      properties:
+        id:
+          type: string
+        merchant_id:
+          type: string
+        amount:
+          $ref: '#/components/schemas/Money'
+        status:
+          $ref: '#/components/schemas/PaymentStatus'
+        captured_amount:
+          $ref: '#/components/schemas/Money'
+        refunded_amount:
+          $ref: '#/components/schemas/Money'
+        reference:
+          type: string
+        version:
+          type: integer
+          format: int64
+          minimum: 1
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    PaymentAttempt:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - payment_id
+        - provider_id
+        - operation
+        - status
+        - created_at
+        - updated_at
+      properties:
+        id:
+          type: string
+        payment_id:
+          type: string
+        provider_id:
+          type: string
+        operation:
+          type: string
+          enum: [AUTHORIZE, CAPTURE, CANCEL]
+        status:
+          type: string
+          enum: [PENDING, SUCCEEDED, FAILED, UNKNOWN]
+        provider_reference:
+          type: string
+        failure_class:
+          type: string
+          enum: [DECLINED, REJECTED, UNAVAILABLE, UNKNOWN_OUTCOME]
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    AttemptsPage:
+      type: object
+      additionalProperties: false
+      required: [data]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/PaymentAttempt'
+        next_cursor:
+          type: string
+    Problem:
+      type: object
+      required: [type, title, status, code]
+      properties:
+        type:
+          type: string
+          format: uri
+        title:
+          type: string
+        status:
+          type: integer
+          minimum: 400
+          maximum: 599
+        detail:
+          type: string
+        instance:
+          type: string
+        code:
+          type: string

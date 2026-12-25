@@ -1,0 +1,80 @@
+// Package providers defines the port between payment orchestration and
+// external payment providers. Adapters live under internal/providers/adapters.
+package providers
+
+import (
+	"context"
+	"fmt"
+)
+
+// Operation result statuses returned by a provider.
+const (
+	StatusSucceeded = "SUCCEEDED"
+	StatusFailed    = "FAILED"
+	StatusUnknown   = "UNKNOWN"
+)
+
+// Failure classes that explain why an operation did not succeed.
+const (
+	FailureDeclined       = "DECLINED"
+	FailureRejected       = "REJECTED"
+	FailureUnavailable    = "UNAVAILABLE"
+	FailureUnknownOutcome = "UNKNOWN_OUTCOME"
+)
+
+// ErrorClass tells the caller whether an external effect may have happened.
+type ErrorClass string
+
+const (
+	// ErrorClassNoEffect means the provider did not process the operation and
+	// it is safe to retry or fail over.
+	ErrorClassNoEffect ErrorClass = "NO_EFFECT"
+	// ErrorClassDefinitiveFailure means the provider rejected the operation
+	// without external effect.
+	ErrorClassDefinitiveFailure ErrorClass = "DEFINITIVE_FAILURE"
+	// ErrorClassUnknownOutcome means the operation may have been processed;
+	// it must not be retried blindly.
+	ErrorClassUnknownOutcome ErrorClass = "UNKNOWN_OUTCOME"
+)
+
+// Error is a classified provider failure.
+type Error struct {
+	Class   ErrorClass
+	Code    string
+	Message string
+}
+
+func (e *Error) Error() string {
+	if e.Code == "" {
+		return fmt.Sprintf("provider error (%s): %s", e.Class, e.Message)
+	}
+	return fmt.Sprintf("provider error (%s/%s): %s", e.Class, e.Code, e.Message)
+}
+
+// Gateway is the outgoing port for provider operations. It grows with the
+// capabilities needed by each change.
+type Gateway interface {
+	Authorize(ctx context.Context, req AuthorizeRequest) (OperationResult, error)
+}
+
+// Amount is an integer amount in minor units of an ISO 4217 currency.
+type Amount struct {
+	MinorUnits int64
+	Currency   string
+}
+
+// AuthorizeRequest asks a provider to authorize a payment.
+type AuthorizeRequest struct {
+	ProviderID     string
+	IdempotencyKey string
+	PaymentID      string
+	Reference      string
+	Amount         Amount
+}
+
+// OperationResult is the provider's answer to an operation.
+type OperationResult struct {
+	Status            string
+	ProviderReference string
+	FailureClass      string
+}

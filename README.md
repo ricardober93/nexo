@@ -1,0 +1,64 @@
+# Nexo
+
+Motor de orquestacion de pagos **simulados** para portafolio. No procesa dinero real, no almacena PAN ni CVV y no es apto para produccion financiera.
+
+- Stack: Go (net/http + Chi), PostgreSQL (pgx, sqlc, Goose), React/TypeScript, OpenAPI, Docker Compose.
+- Arquitectura: monolito modular con arquitectura hexagonal por modulo (ver `docs/adr/0001-monolito-modular-hexagonal.md`).
+- Planificacion: `openspec/changes/<capacidad>/` (schema `codely-spec-plan`).
+
+## Arranque local
+
+Requisitos: Go (version fijada en `go.mod`), Docker y, opcionalmente, `goose`, `golangci-lint` y `govulncheck`.
+
+```bash
+make up                      # levanta PostgreSQL en Docker Compose
+make run                     # API en http://localhost:8080 (aplica migraciones al arrancar)
+```
+
+La API usa un principal de desarrollo: `Authorization: Bearer nexo_dev_token` y tenant `ten_dev` (semilla `mer_dev`). Se puede configurar con `NEXO_DEV_AUTH_TOKEN` y `NEXO_DEV_TENANT_ID`.
+
+Si el puerto 5432 esta ocupado, usa otro puerto: `NEXO_POSTGRES_PORT=55432 make up` y `POSTGRES_PORT=55432 make run`.
+
+### Nota para Testcontainers
+
+Las pruebas de integracion usan Testcontainers y necesitan acceso al daemon de Docker. Con Colima o un Docker context no estandar, exporta antes de `make test`:
+
+```bash
+export DOCKER_HOST="unix://${HOME}/.colima/default/docker.sock"
+export TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE="/var/run/docker.sock"
+```
+
+```bash
+curl -s http://localhost:8080/v1/payments \
+  -H 'Authorization: Bearer nexo_dev_token' \
+  -H 'Content-Type: application/json' \
+  -d '{"merchant_id":"mer_dev","amount":{"minor_units":100000,"currency":"EUR"},"reference":"order-123"}'
+
+curl -s -X POST http://localhost:8080/v1/payments/<payment_id>/authorize \
+  -H 'Authorization: Bearer nexo_dev_token'
+```
+
+## Verificacion
+
+```bash
+make verify
+```
+
+Ejecuta formato, `go vet`, pruebas con `-race` (incluye arquitectura e integracion con Testcontainers), `golangci-lint` y `govulncheck`.
+
+## Estructura
+
+```text
+cmd/api/                 # entrada HTTP
+cmd/worker/              # trabajos en segundo plano
+internal/
+  payments/              # dominio, aplicacion y adaptadores de pagos
+  providers/             # puerto de proveedor y stub
+  identity/              # autenticacion de desarrollo (OIDC/API keys llegan en multi-tenant-security)
+  platform/              # infraestructura tecnica
+migrations/              # migraciones Goose
+contracts/openapi/       # contrato HTTP
+tests/{architecture,integration}/
+docs/{adr,architecture}/
+openspec/                # propuestas y specs
+```

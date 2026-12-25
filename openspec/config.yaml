@@ -1,0 +1,10 @@
+schema: codely-spec-plan
+
+context: |
+  Proyecto: Nexo, motor de orquestacion de pagos simulados (sandbox) para portafolio.
+  Stack: Go (net/http + Chi), PostgreSQL (pgx, sqlc, Goose), React/TypeScript, OpenAPI, Docker Compose.
+  Arquitectura: monolito modular con arquitectura hexagonal (puertos y adaptadores). Cada modulo separa domain (reglas puras), application (casos de uso y puertos), adapters/http (entrada) y adapters/postgres (salida); cmd/api y cmd/worker son el composition root. El dominio no depende de HTTP, SQL ni Kafka.
+  Dinero: moneda ISO 4217 y unidades menores enteras int64; nunca float64. Sin FX.
+  No usar dinero real ni almacenar PAN/CVV. Kafka, Redis, Keycloak, OpenTelemetry, Prometheus, Grafana, Loki y Tempo se incorporan por fases.
+  Language: Spanish. All artifacts must be written in Spanish.
+  Keep OpenSpec structural headings and SHALL/MUST keywords in English.

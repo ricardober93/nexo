@@ -1,0 +1,539 @@
+package application
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sort"
+	"testing"
+	"time"
+
+	"github.com/ricardober93/nexo/internal/payments/domain"
+	"github.com/ricardober93/nexo/internal/providers"
+)
+
+var fixedNow = time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+
+type fakeClock struct{ now time.Time }
+
+func (c *fakeClock) Now() time.Time { return c.now }
+
+type seqIDs struct{ n int }
+
+func (g *seqIDs) NewID(prefix string) string {
+	g.n++
+	return fmt.Sprintf("%s_%d", prefix, g.n)
+}
+
+type fakePayments struct {
+	items map[string]domain.PaymentIntent
+}
+
+func newFakePayments() *fakePayments {
+	return &fakePayments{items: map[string]domain.PaymentIntent{}}
+}
+
+func paymentKey(tenantID, id string) string { return tenantID + "/" + id }
+
+func (r *fakePayments) Create(_ context.Context, p domain.PaymentIntent) error {
+	if _, ok := r.items[paymentKey(p.TenantID, p.ID)]; ok {
+		return fmt.Errorf("duplicate payment %s", p.ID)
+	}
+	r.items[paymentKey(p.TenantID, p.ID)] = p
+	return nil
+}
+
+func (r *fakePayments) Get(_ context.Context, tenantID, id string) (domain.PaymentIntent, error) {
+	p, ok := r.items[paymentKey(tenantID, id)]
+	if !ok {
+		return domain.PaymentIntent{}, ErrPaymentNotFound
+	}
+	return p, nil
+}
+
+func (r *fakePayments) GetForUpdate(ctx context.Context, tenantID, id string) (domain.PaymentIntent, error) {
+	return r.Get(ctx, tenantID, id)
+}
+
+func (r *fakePayments) Update(_ context.Context, p domain.PaymentIntent, expectedVersion int64) error {
+	current, ok := r.items[paymentKey(p.TenantID, p.ID)]
+	if !ok {
+		return ErrPaymentNotFound
+	}
+	if current.Version != expectedVersion {
+		return ErrVersionConflict
+	}
+	r.items[paymentKey(p.TenantID, p.ID)] = p
+	return nil
+}
+
+type fakeAttempts struct {
+	items map[string]domain.PaymentAttempt
+}
+
+func newFakeAttempts() *fakeAttempts {
+	return &fakeAttempts{items: map[string]domain.PaymentAttempt{}}
+}
+
+func attemptKey(tenantID, id string) string { return tenantID + "/" + id }
+
+func (r *fakeAttempts) Create(_ context.Context, a domain.PaymentAttempt) error {
+	if _, ok := r.items[attemptKey(a.TenantID, a.ID)]; ok {
+		return fmt.Errorf("duplicate attempt %s", a.ID)
+	}
+	r.items[attemptKey(a.TenantID, a.ID)] = a
+	return nil
+}
+
+func (r *fakeAttempts) GetForUpdate(_ context.Context, tenantID, id string) (domain.PaymentAttempt, error) {
+	a, ok := r.items[attemptKey(tenantID, id)]
+	if !ok {
+		return domain.PaymentAttempt{}, ErrAttemptNotFound
+	}
+	return a, nil
+}
+
+func (r *fakeAttempts) Update(_ context.Context, a domain.PaymentAttempt) error {
+	if _, ok := r.items[attemptKey(a.TenantID, a.ID)]; !ok {
+		return ErrAttemptNotFound
+	}
+	r.items[attemptKey(a.TenantID, a.ID)] = a
+	return nil
+}
+
+func (r *fakeAttempts) ListByPayment(_ context.Context, tenantID, paymentID string, after *AttemptCursor, limit int) ([]domain.PaymentAttempt, error) {
+	var out []domain.PaymentAttempt
+	for _, a := range r.items {
+		if a.TenantID != tenantID || a.PaymentID != paymentID {
+			continue
+		}
+		if after != nil {
+			if a.CreatedAt.Before(after.CreatedAt) {
+				continue
+			}
+			if a.CreatedAt.Equal(after.CreatedAt) && a.ID <= after.ID {
+				continue
+			}
+		}
+		out = append(out, a)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].CreatedAt.Before(out[j].CreatedAt)
+		}
+		return out[i].ID < out[j].ID
+	})
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+type fakeHistory struct{ transitions []domain.StatusTransition }
+
+func (r *fakeHistory) Append(_ context.Context, t domain.StatusTransition) error {
+	r.transitions = append(r.transitions, t)
+	return nil
+}
+
+type fakeMerchants struct{ exists map[string]bool }
+
+func (m *fakeMerchants) Exists(_ context.Context, tenantID, merchantID string) (bool, error) {
+	return m.exists[tenantID+"/"+merchantID], nil
+}
+
+type fakeUnitOfWork struct {
+	open    int
+	maxOpen int
+}
+
+func (u *fakeUnitOfWork) WithinTx(ctx context.Context, fn func(context.Context) error) error {
+	u.open++
+	if u.open > u.maxOpen {
+		u.maxOpen = u.open
+	}
+	defer func() { u.open-- }()
+	return fn(ctx)
+}
+
+type fakeGateway struct {
+	calls            []providers.AuthorizeRequest
+	results          []providers.OperationResult
+	errs             []error
+	txOpen           *int
+	txOpenDuringCall []int
+}
+
+func (g *fakeGateway) Authorize(_ context.Context, req providers.AuthorizeRequest) (providers.OperationResult, error) {
+	idx := len(g.calls)
+	g.calls = append(g.calls, req)
+	if g.txOpen != nil {
+		g.txOpenDuringCall = append(g.txOpenDuringCall, *g.txOpen)
+	}
+	var result providers.OperationResult
+	var err error
+	if idx < len(g.results) {
+		result = g.results[idx]
+	}
+	if idx < len(g.errs) {
+		err = g.errs[idx]
+	}
+	return result, err
+}
+
+type harness struct {
+	service   *PaymentService
+	payments  *fakePayments
+	attempts  *fakeAttempts
+	history   *fakeHistory
+	merchants *fakeMerchants
+	uow       *fakeUnitOfWork
+	clock     *fakeClock
+	ids       *seqIDs
+	gateway   *fakeGateway
+}
+
+func newHarness(t *testing.T) *harness {
+	t.Helper()
+	uow := &fakeUnitOfWork{}
+	gateway := &fakeGateway{txOpen: &uow.open}
+	h := &harness{
+		payments:  newFakePayments(),
+		attempts:  newFakeAttempts(),
+		history:   &fakeHistory{},
+		merchants: &fakeMerchants{exists: map[string]bool{"ten_1/mer_1": true}},
+		uow:       uow,
+		clock:     &fakeClock{now: fixedNow},
+		ids:       &seqIDs{},
+		gateway:   gateway,
+	}
+	service, err := NewPaymentService(Dependencies{
+		Payments:          h.payments,
+		Attempts:          h.attempts,
+		History:           h.history,
+		Merchants:         h.merchants,
+		UnitOfWork:        h.uow,
+		Clock:             h.clock,
+		IDs:               h.ids,
+		Gateway:           gateway,
+		DefaultProviderID: "stub",
+	})
+	if err != nil {
+		t.Fatalf("NewPaymentService() unexpected error = %v", err)
+	}
+	h.service = service
+	return h
+}
+
+func (h *harness) createPayment(t *testing.T) domain.PaymentIntent {
+	t.Helper()
+	amount, err := domain.NewMoney(100000, "EUR")
+	if err != nil {
+		t.Fatalf("NewMoney() unexpected error = %v", err)
+	}
+	p, err := h.service.CreatePayment(context.Background(), CreatePaymentCommand{
+		TenantID:   "ten_1",
+		MerchantID: "mer_1",
+		Reference:  "order-1",
+		Amount:     amount,
+	})
+	if err != nil {
+		t.Fatalf("CreatePayment() unexpected error = %v", err)
+	}
+	return p
+}
+
+func TestCreatePayment(t *testing.T) {
+	h := newHarness(t)
+	p := h.createPayment(t)
+
+	if p.Status != domain.PaymentCreated || p.Version != 1 {
+		t.Fatalf("status/version = %s/%d, want CREATED/1", p.Status, p.Version)
+	}
+	if p.ID != "pay_1" || p.TenantID != "ten_1" || p.MerchantID != "mer_1" {
+		t.Fatalf("payment identity = %+v", p)
+	}
+	if p.Amount.MinorUnits != 100000 || p.Amount.Currency != "EUR" {
+		t.Fatalf("amount = %+v", p.Amount)
+	}
+	if len(h.history.transitions) != 1 {
+		t.Fatalf("history transitions = %d, want 1", len(h.history.transitions))
+	}
+	tr := h.history.transitions[0]
+	if tr.To != domain.PaymentCreated || tr.Reason != "payment_created" || tr.PaymentID != p.ID {
+		t.Fatalf("transition = %+v", tr)
+	}
+}
+
+func TestCreatePaymentRejectsUnknownMerchant(t *testing.T) {
+	h := newHarness(t)
+	amount, _ := domain.NewMoney(100000, "EUR")
+	_, err := h.service.CreatePayment(context.Background(), CreatePaymentCommand{
+		TenantID:   "ten_1",
+		MerchantID: "mer_other",
+		Amount:     amount,
+	})
+	if !errors.Is(err, ErrMerchantNotFound) {
+		t.Fatalf("error = %v, want %v", err, ErrMerchantNotFound)
+	}
+	if len(h.payments.items) != 0 {
+		t.Fatalf("payments persisted = %d, want 0", len(h.payments.items))
+	}
+}
+
+func TestCreatePaymentRejectsInvalidInput(t *testing.T) {
+	tests := []struct {
+		name    string
+		cmd     CreatePaymentCommand
+		wantErr error
+	}{
+		{
+			name:    "missing tenant",
+			cmd:     CreatePaymentCommand{MerchantID: "mer_1", Amount: domain.Money{MinorUnits: 100, Currency: "EUR"}},
+			wantErr: domain.ErrInvalidArgument,
+		},
+		{
+			name:    "missing merchant",
+			cmd:     CreatePaymentCommand{TenantID: "ten_1", Amount: domain.Money{MinorUnits: 100, Currency: "EUR"}},
+			wantErr: domain.ErrInvalidArgument,
+		},
+		{
+			name:    "zero amount",
+			cmd:     CreatePaymentCommand{TenantID: "ten_1", MerchantID: "mer_1", Amount: domain.Money{MinorUnits: 0, Currency: "EUR"}},
+			wantErr: domain.ErrInvalidAmount,
+		},
+		{
+			name:    "unsupported currency",
+			cmd:     CreatePaymentCommand{TenantID: "ten_1", MerchantID: "mer_1", Amount: domain.Money{MinorUnits: 100, Currency: "XYZ"}},
+			wantErr: domain.ErrUnsupportedCurrency,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newHarness(t)
+			_, err := h.service.CreatePayment(context.Background(), tt.cmd)
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("error = %v, want %v", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestAuthorizePaymentSuccess(t *testing.T) {
+	h := newHarness(t)
+	p := h.createPayment(t)
+	h.gateway.results = []providers.OperationResult{{
+		Status:            providers.StatusSucceeded,
+		ProviderReference: "provider_ref_1",
+	}}
+
+	got, err := h.service.AuthorizePayment(context.Background(), AuthorizePaymentCommand{TenantID: "ten_1", PaymentID: p.ID})
+	if err != nil {
+		t.Fatalf("AuthorizePayment() unexpected error = %v", err)
+	}
+	if got.Status != domain.PaymentAuthorized || got.Version != 3 {
+		t.Fatalf("status/version = %s/%d, want AUTHORIZED/3", got.Status, got.Version)
+	}
+
+	if len(h.gateway.calls) != 1 {
+		t.Fatalf("gateway calls = %d, want 1", len(h.gateway.calls))
+	}
+	call := h.gateway.calls[0]
+	if call.ProviderID != "stub" || call.PaymentID != p.ID || call.Reference != "order-1" {
+		t.Fatalf("gateway request = %+v", call)
+	}
+	if call.Amount.MinorUnits != 100000 || call.Amount.Currency != "EUR" {
+		t.Fatalf("gateway amount = %+v", call.Amount)
+	}
+	if call.IdempotencyKey == "" {
+		t.Fatal("gateway idempotency key is empty")
+	}
+	if len(h.gateway.txOpenDuringCall) != 1 || h.gateway.txOpenDuringCall[0] != 0 {
+		t.Fatalf("provider call happened inside a transaction: %v", h.gateway.txOpenDuringCall)
+	}
+	if h.uow.maxOpen != 1 {
+		t.Fatalf("max open transactions = %d, want 1", h.uow.maxOpen)
+	}
+
+	attempt, err := h.attempts.GetForUpdate(context.Background(), "ten_1", call.IdempotencyKey)
+	if err != nil {
+		t.Fatalf("attempt lookup error = %v", err)
+	}
+	if attempt.Status != domain.AttemptSucceeded || attempt.ProviderReference != "provider_ref_1" {
+		t.Fatalf("attempt = %+v", attempt)
+	}
+
+	if len(h.history.transitions) != 3 {
+		t.Fatalf("history transitions = %d, want 3", len(h.history.transitions))
+	}
+	if h.history.transitions[1].Reason != "authorization_started" || h.history.transitions[2].Reason != "authorization_succeeded" {
+		t.Fatalf("history reasons = %q, %q", h.history.transitions[1].Reason, h.history.transitions[2].Reason)
+	}
+}
+
+func TestAuthorizePaymentOutcomes(t *testing.T) {
+	tests := []struct {
+		name              string
+		result            providers.OperationResult
+		err               error
+		wantStatus        domain.PaymentStatus
+		wantAttemptStatus domain.AttemptStatus
+		wantFailureClass  domain.FailureClass
+	}{
+		{
+			name:              "declined",
+			result:            providers.OperationResult{Status: providers.StatusFailed, FailureClass: providers.FailureDeclined},
+			wantStatus:        domain.PaymentFailed,
+			wantAttemptStatus: domain.AttemptFailed,
+			wantFailureClass:  domain.FailureDeclined,
+		},
+		{
+			name:              "unknown result",
+			result:            providers.OperationResult{Status: providers.StatusUnknown, FailureClass: providers.FailureUnknownOutcome},
+			wantStatus:        domain.PaymentUnknown,
+			wantAttemptStatus: domain.AttemptUnknown,
+			wantFailureClass:  domain.FailureUnknownOutcome,
+		},
+		{
+			name:              "unknown error class",
+			err:               &providers.Error{Class: providers.ErrorClassUnknownOutcome, Code: "TIMEOUT", Message: "timeout after send"},
+			wantStatus:        domain.PaymentUnknown,
+			wantAttemptStatus: domain.AttemptUnknown,
+			wantFailureClass:  domain.FailureUnknownOutcome,
+		},
+		{
+			name:              "no effect error",
+			err:               &providers.Error{Class: providers.ErrorClassNoEffect, Code: "CONNECTION_REFUSED", Message: "provider unavailable"},
+			wantStatus:        domain.PaymentFailed,
+			wantAttemptStatus: domain.AttemptFailed,
+			wantFailureClass:  domain.FailureUnavailable,
+		},
+		{
+			name:              "definitive failure error",
+			err:               &providers.Error{Class: providers.ErrorClassDefinitiveFailure, Code: "REJECTED", Message: "provider rejected"},
+			wantStatus:        domain.PaymentFailed,
+			wantAttemptStatus: domain.AttemptFailed,
+			wantFailureClass:  domain.FailureDeclined,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newHarness(t)
+			p := h.createPayment(t)
+			h.gateway.results = []providers.OperationResult{tt.result}
+			h.gateway.errs = []error{tt.err}
+
+			got, err := h.service.AuthorizePayment(context.Background(), AuthorizePaymentCommand{TenantID: "ten_1", PaymentID: p.ID})
+			if err != nil {
+				t.Fatalf("AuthorizePayment() unexpected error = %v", err)
+			}
+			if got.Status != tt.wantStatus {
+				t.Fatalf("status = %s, want %s", got.Status, tt.wantStatus)
+			}
+			attempt, err := h.attempts.GetForUpdate(context.Background(), "ten_1", h.gateway.calls[0].IdempotencyKey)
+			if err != nil {
+				t.Fatalf("attempt lookup error = %v", err)
+			}
+			if attempt.Status != tt.wantAttemptStatus || attempt.FailureClass != tt.wantFailureClass {
+				t.Fatalf("attempt = %+v, want status %s and failure class %s", attempt, tt.wantAttemptStatus, tt.wantFailureClass)
+			}
+		})
+	}
+}
+
+func TestAuthorizePaymentRejectsInvalidState(t *testing.T) {
+	h := newHarness(t)
+	p := h.createPayment(t)
+	h.gateway.results = []providers.OperationResult{{Status: providers.StatusSucceeded, ProviderReference: "ref_1"}}
+	if _, err := h.service.AuthorizePayment(context.Background(), AuthorizePaymentCommand{TenantID: "ten_1", PaymentID: p.ID}); err != nil {
+		t.Fatalf("first AuthorizePayment() unexpected error = %v", err)
+	}
+
+	_, err := h.service.AuthorizePayment(context.Background(), AuthorizePaymentCommand{TenantID: "ten_1", PaymentID: p.ID})
+	if !errors.Is(err, domain.ErrInvalidTransition) {
+		t.Fatalf("second AuthorizePayment() error = %v, want %v", err, domain.ErrInvalidTransition)
+	}
+	if len(h.gateway.calls) != 1 {
+		t.Fatalf("gateway calls = %d, want 1", len(h.gateway.calls))
+	}
+}
+
+func TestAuthorizePaymentNotFound(t *testing.T) {
+	h := newHarness(t)
+	_, err := h.service.AuthorizePayment(context.Background(), AuthorizePaymentCommand{TenantID: "ten_1", PaymentID: "pay_missing"})
+	if !errors.Is(err, ErrPaymentNotFound) {
+		t.Fatalf("error = %v, want %v", err, ErrPaymentNotFound)
+	}
+	if len(h.gateway.calls) != 0 {
+		t.Fatalf("gateway calls = %d, want 0", len(h.gateway.calls))
+	}
+}
+
+func TestGetPayment(t *testing.T) {
+	h := newHarness(t)
+	p := h.createPayment(t)
+
+	got, err := h.service.GetPayment(context.Background(), "ten_1", p.ID)
+	if err != nil || got.ID != p.ID {
+		t.Fatalf("GetPayment() = %+v, %v", got, err)
+	}
+	if _, err := h.service.GetPayment(context.Background(), "ten_1", "pay_missing"); !errors.Is(err, ErrPaymentNotFound) {
+		t.Fatalf("GetPayment() missing error = %v, want %v", err, ErrPaymentNotFound)
+	}
+}
+
+func TestListAttemptsPagination(t *testing.T) {
+	h := newHarness(t)
+	p := h.createPayment(t)
+	h.gateway.results = []providers.OperationResult{{Status: providers.StatusSucceeded, ProviderReference: "ref_1"}}
+	if _, err := h.service.AuthorizePayment(context.Background(), AuthorizePaymentCommand{TenantID: "ten_1", PaymentID: p.ID}); err != nil {
+		t.Fatalf("AuthorizePayment() unexpected error = %v", err)
+	}
+
+	for i, offset := range []time.Duration{2 * time.Second, 3 * time.Second} {
+		attempt, err := domain.NewPaymentAttempt(fmt.Sprintf("att_extra_%d", i), "ten_1", p.ID, "stub", domain.OperationAuthorize, fixedNow.Add(offset))
+		if err != nil {
+			t.Fatalf("NewPaymentAttempt() unexpected error = %v", err)
+		}
+		if err := h.attempts.Create(context.Background(), attempt); err != nil {
+			t.Fatalf("attempt Create() unexpected error = %v", err)
+		}
+	}
+
+	var seen []string
+	cursor := ""
+	for page := 0; page < 3; page++ {
+		got, err := h.service.ListAttempts(context.Background(), ListAttemptsQuery{TenantID: "ten_1", PaymentID: p.ID, Cursor: cursor, Limit: 1})
+		if err != nil {
+			t.Fatalf("ListAttempts() page %d unexpected error = %v", page, err)
+		}
+		if len(got.Data) != 1 {
+			t.Fatalf("ListAttempts() page %d len = %d, want 1", page, len(got.Data))
+		}
+		seen = append(seen, got.Data[0].ID)
+		cursor = got.NextCursor
+		if page < 2 && cursor == "" {
+			t.Fatalf("ListAttempts() page %d missing next cursor", page)
+		}
+		if page == 2 && cursor != "" {
+			t.Fatalf("ListAttempts() last page returned cursor %q", cursor)
+		}
+	}
+	want := []string{"att_3", "att_extra_0", "att_extra_1"}
+	for i := range want {
+		if seen[i] != want[i] {
+			t.Fatalf("attempts order = %v, want %v", seen, want)
+		}
+	}
+
+	if _, err := h.service.ListAttempts(context.Background(), ListAttemptsQuery{TenantID: "ten_1", PaymentID: p.ID, Cursor: "not-a-cursor"}); !errors.Is(err, ErrInvalidCursor) {
+		t.Fatalf("invalid cursor error = %v, want %v", err, ErrInvalidCursor)
+	}
+	if _, err := h.service.ListAttempts(context.Background(), ListAttemptsQuery{TenantID: "ten_1", PaymentID: "pay_missing"}); !errors.Is(err, ErrPaymentNotFound) {
+		t.Fatalf("missing payment error = %v, want %v", err, ErrPaymentNotFound)
+	}
+	all, err := h.service.ListAttempts(context.Background(), ListAttemptsQuery{TenantID: "ten_1", PaymentID: p.ID, Limit: 500})
+	if err != nil || len(all.Data) != 3 || all.NextCursor != "" {
+		t.Fatalf("ListAttempts() clamped = %d items, cursor %q, err %v", len(all.Data), all.NextCursor, err)
+	}
+}
