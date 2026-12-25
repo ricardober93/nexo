@@ -24,6 +24,7 @@ const (
 	OperationAuthorize Operation = "AUTHORIZE"
 	OperationCapture   Operation = "CAPTURE"
 	OperationCancel    Operation = "CANCEL"
+	OperationRefund    Operation = "REFUND"
 )
 
 // Outcome is a scripted provider response.
@@ -52,11 +53,12 @@ type Outcomes struct {
 	Authorize Outcome
 	Capture   Outcome
 	Cancel    Outcome
+	Refund    Outcome
 }
 
 // AllSuccess returns an Outcomes where every operation succeeds.
 func AllSuccess() Outcomes {
-	return Outcomes{Authorize: Success(), Capture: Success(), Cancel: Success()}
+	return Outcomes{Authorize: Success(), Capture: Success(), Cancel: Success(), Refund: Success()}
 }
 
 type persistedOperation struct {
@@ -98,6 +100,7 @@ func NewWithOutcome(defaultOutcome Outcome) *Gateway {
 		Authorize: defaultOutcome,
 		Capture:   defaultOutcome,
 		Cancel:    defaultOutcome,
+		Refund:    defaultOutcome,
 	})
 }
 
@@ -108,6 +111,7 @@ func NewWithOutcomes(outcomes Outcomes) *Gateway {
 			OperationAuthorize: outcomes.Authorize,
 			OperationCapture:   outcomes.Capture,
 			OperationCancel:    outcomes.Cancel,
+			OperationRefund:    outcomes.Refund,
 		},
 		queues:    map[Operation][]Outcome{},
 		delays:    map[Operation]time.Duration{},
@@ -131,7 +135,7 @@ func NewConfigured(authorizeOutcome, captureOutcome, cancelOutcome, failureClass
 	if err != nil {
 		return nil, err
 	}
-	return NewWithOutcomes(Outcomes{Authorize: authorize, Capture: capture, Cancel: cancel}), nil
+	return NewWithOutcomes(Outcomes{Authorize: authorize, Capture: capture, Cancel: cancel, Refund: Success()}), nil
 }
 
 // ParseOutcome translates the configured outcome name into a scripted outcome.
@@ -236,6 +240,29 @@ func (g *Gateway) Capture(ctx context.Context, req providers.CaptureRequest) (pr
 // Cancel implements providers.Gateway.
 func (g *Gateway) Cancel(ctx context.Context, req providers.CancelRequest) (providers.OperationResult, error) {
 	return g.execute(ctx, OperationCancel, req.IdempotencyKey)
+}
+
+// Refund implements providers.Gateway.
+func (g *Gateway) Refund(ctx context.Context, req providers.RefundRequest) (providers.OperationResult, error) {
+	return g.execute(ctx, OperationRefund, req.IdempotencyKey)
+}
+
+// Capabilities implements providers.Gateway.
+func (g *Gateway) Capabilities(ctx context.Context) (providers.Capabilities, error) {
+	if err := ctx.Err(); err != nil {
+		return providers.Capabilities{}, &providers.Error{
+			Class:   providers.ErrorClassUnknownOutcome,
+			Code:    "CONTEXT_DONE",
+			Message: err.Error(),
+		}
+	}
+	return providers.Capabilities{
+		ProviderID:     "stub",
+		Currencies:     []string{"EUR", "USD"},
+		Operations:     []string{providers.OperationAuthorize, providers.OperationCapture, providers.OperationCancel, providers.OperationRefund},
+		MinAmountMinor: 1,
+		MaxAmountMinor: 1_000_000_000_000,
+	}, nil
 }
 
 // GetStatus implements providers.Gateway. It returns the stored result for a

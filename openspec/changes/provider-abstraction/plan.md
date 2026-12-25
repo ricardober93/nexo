@@ -9,6 +9,13 @@ created_by:
     name: "DeepSeek V4.1 Flash"
     version: "1214"
     reasoning_effort: "high"
+implemented_by:
+  tool: "OpenCode"
+  model:
+    name: "DeepSeek V4.1 Flash"
+    version: "1214"
+    reasoning_effort: "high"
+last_implementation_at: "2026-12-25T19:21:30Z"
 ---
 
 # Puerto de proveedor y simuladores
@@ -78,13 +85,13 @@ type StatusRequest struct { ProviderID, IdempotencyKey string }
 - `tests/contract/providers`: una sola suite ejecutada contra los tres simuladores a traves del adaptador HTTP: autorizacion, captura, cancelacion y reembolso exitosos; replay idempotente; conflicto por misma clave con distinto payload; consulta de estado de clave existente y desconocida; capacidades; estado de cuenta por periodo.
 - `cmd/provider-simulator/simulator_test.go` (Testcontainers PostgreSQL): latencia configurada, modos de fallo, conflicto de idempotencia y persistencia tras reiniciar el proceso.
 
-- [ ] Crear la migracion del esquema `simulator` y la configuracion del binario `cmd/provider-simulator` con los tres proveedores `alpha-pay`, `beta-pay` y `gamma-pay`.
-- [ ] Implementar el puerto `internal/providers` con sus tipos, errores clasificados y capacidades.
-- [ ] Implementar la maquina de estados de operaciones del simulador con idempotencia por clave, conflicto por payload distinto y consulta de estado.
-- [ ] Exponer los endpoints de operaciones del simulador y la API de control de latencia y fallos.
-- [ ] Exponer el estado de cuenta por periodo con las operaciones procesadas.
-- [ ] Escribir el contract suite compartido en `tests/contract/providers` y ejecutarlo contra los tres simuladores.
-- [ ] Verificar typecheck, lint y todas las suites de pruebas con los comandos de verificacion del proyecto, y comprobar el comportamiento de la fase en la app en ejecucion. Corregir los problemas si los hay.
+- [x] Crear la migracion del esquema `simulator` y la configuracion del binario `cmd/provider-simulator` con los tres proveedores `alpha-pay`, `beta-pay` y `gamma-pay`.
+- [x] Implementar el puerto `internal/providers` con sus tipos, errores clasificados y capacidades.
+- [x] Implementar la maquina de estados de operaciones del simulador con idempotencia por clave, conflicto por payload distinto y consulta de estado.
+- [x] Exponer los endpoints de operaciones del simulador y la API de control de latencia y fallos.
+- [x] Exponer el estado de cuenta por periodo con las operaciones procesadas.
+- [x] Escribir el contract suite compartido en `tests/contract/providers` y ejecutarlo contra los tres simuladores.
+- [x] Verificar typecheck, lint y todas las suites de pruebas con los comandos de verificacion del proyecto, y comprobar el comportamiento de la fase en la app en ejecucion. Corregir los problemas si los hay.
 
 ### Phase 2: Adaptador HTTP y registro de proveedores
 
@@ -130,6 +137,6 @@ type StatementLine struct {
 
 ## Next step
 
-Run `/openspec-apply-change` to implement the first phase.
+Run `/openspec-apply-change` to implement the next phase: Phase 2 (Adaptador HTTP y registro de proveedores).
 
 Tres proveedores, un solo puerto y ningun contrato roto. 🐢 💨

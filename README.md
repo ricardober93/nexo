@@ -14,6 +14,7 @@ Requisitos: Go (version fijada en `go.mod`), Docker y, opcionalmente, `goose`, `
 make up                      # levanta PostgreSQL en Docker Compose
 make run                     # API en http://localhost:8080 (aplica migraciones al arrancar)
 make worker                  # worker de recuperacion de operaciones pendientes
+make simulator               # simulador de proveedores en http://localhost:8081
 ```
 
 La API usa un principal de desarrollo: `Authorization: Bearer nexo_dev_token` y tenant `ten_dev` (semilla `mer_dev`). Se puede configurar con `NEXO_DEV_AUTH_TOKEN` y `NEXO_DEV_TENANT_ID`.
@@ -54,6 +55,7 @@ Ejecuta formato, `go vet`, pruebas con `-race` (incluye arquitectura e integraci
 ```text
 cmd/api/                 # entrada HTTP
 cmd/worker/              # trabajos en segundo plano
+cmd/provider-simulator/  # simulador de proveedores (alpha-pay, beta-pay, gamma-pay)
 internal/
   payments/              # dominio, aplicacion y adaptadores de pagos
   providers/             # puerto de proveedor y stub

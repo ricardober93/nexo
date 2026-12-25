@@ -3,7 +3,7 @@ POSTGRES_PORT ?= 5432
 DATABASE_URL ?= postgres://nexo:nexo@localhost:$(POSTGRES_PORT)/nexo?sslmode=disable
 COMPOSE ?= docker compose
 
-.PHONY: up down logs run worker migrate fmt fmt-check vet test test-race lint vulncheck verify
+.PHONY: up down logs run worker simulator migrate fmt fmt-check vet test test-race lint vulncheck verify
 
 up:
 	$(COMPOSE) up -d postgres
@@ -19,6 +19,9 @@ run:
 
 worker:
 	NEXO_DATABASE_URL="$(DATABASE_URL)" $(GO) run ./cmd/worker
+
+simulator:
+	NEXO_DATABASE_URL="$(DATABASE_URL)" $(GO) run ./cmd/provider-simulator
 
 migrate:
 	goose -dir migrations postgres "$(DATABASE_URL)" up

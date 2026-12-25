@@ -166,6 +166,9 @@ type fakeGateway struct {
 	cancelCalls      []providers.CancelRequest
 	cancelResults    []providers.OperationResult
 	cancelErrs       []error
+	refundCalls      []providers.RefundRequest
+	refundResults    []providers.OperationResult
+	refundErrs       []error
 	statusCalls      []providers.StatusRequest
 	statusResults    []providers.OperationResult
 	statusErrs       []error
@@ -223,6 +226,31 @@ func (g *fakeGateway) Cancel(_ context.Context, req providers.CancelRequest) (pr
 		err = g.cancelErrs[idx]
 	}
 	return result, err
+}
+
+func (g *fakeGateway) Refund(_ context.Context, req providers.RefundRequest) (providers.OperationResult, error) {
+	idx := len(g.refundCalls)
+	g.refundCalls = append(g.refundCalls, req)
+	g.recordTx()
+	var result providers.OperationResult
+	var err error
+	if idx < len(g.refundResults) {
+		result = g.refundResults[idx]
+	}
+	if idx < len(g.refundErrs) {
+		err = g.refundErrs[idx]
+	}
+	return result, err
+}
+
+func (g *fakeGateway) Capabilities(_ context.Context) (providers.Capabilities, error) {
+	return providers.Capabilities{
+		ProviderID:     "stub",
+		Currencies:     []string{"EUR", "USD"},
+		Operations:     []string{providers.OperationAuthorize, providers.OperationCapture, providers.OperationCancel, providers.OperationRefund},
+		MinAmountMinor: 1,
+		MaxAmountMinor: 1_000_000_000_000,
+	}, nil
 }
 
 func (g *fakeGateway) GetStatus(_ context.Context, req providers.StatusRequest) (providers.OperationResult, error) {

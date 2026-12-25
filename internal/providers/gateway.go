@@ -17,6 +17,14 @@ const (
 	StatusNotFound = "NOT_FOUND"
 )
 
+// Operation names shared by providers and simulators.
+const (
+	OperationAuthorize = "AUTHORIZE"
+	OperationCapture   = "CAPTURE"
+	OperationCancel    = "CANCEL"
+	OperationRefund    = "REFUND"
+)
+
 // Failure classes that explain why an operation did not succeed.
 const (
 	FailureDeclined       = "DECLINED"
@@ -60,7 +68,18 @@ type Gateway interface {
 	Authorize(ctx context.Context, req AuthorizeRequest) (OperationResult, error)
 	Capture(ctx context.Context, req CaptureRequest) (OperationResult, error)
 	Cancel(ctx context.Context, req CancelRequest) (OperationResult, error)
+	Refund(ctx context.Context, req RefundRequest) (OperationResult, error)
 	GetStatus(ctx context.Context, req StatusRequest) (OperationResult, error)
+	Capabilities(ctx context.Context) (Capabilities, error)
+}
+
+// Capabilities describes what a provider supports.
+type Capabilities struct {
+	ProviderID     string
+	Currencies     []string
+	Operations     []string
+	MinAmountMinor int64
+	MaxAmountMinor int64
 }
 
 // StatusRequest asks a provider for the outcome of an operation identified by
@@ -98,6 +117,15 @@ type CancelRequest struct {
 	ProviderID     string
 	IdempotencyKey string
 	PaymentID      string
+}
+
+// RefundRequest asks a provider to refund a previously captured payment.
+type RefundRequest struct {
+	ProviderID     string
+	IdempotencyKey string
+	PaymentID      string
+	RefundID       string
+	Amount         Amount
 }
 
 // OperationResult is the provider's answer to an operation.
