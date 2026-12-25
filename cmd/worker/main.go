@@ -164,7 +164,7 @@ func runRecovery(
 		)
 	}
 
-	refundReport, err := recovery.ResolveUnknownRefunds(ctx, batchSize)
+	refundReport, err := recovery.ResolveOpenRefunds(ctx, batchSize)
 	if err != nil {
 		if ctx.Err() != nil {
 			return

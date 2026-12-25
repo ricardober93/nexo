@@ -118,6 +118,24 @@ func (r *fakeEntries) GetBySource(_ context.Context, tenantID string, sourceType
 	return entry, nil
 }
 
+func (r *fakeEntries) GetByPaymentSource(_ context.Context, tenantID, paymentID string, sourceType domain.SourceType) (domain.JournalEntry, error) {
+	var found *domain.JournalEntry
+	for _, entry := range r.byID {
+		if entry.TenantID != tenantID || entry.PaymentID != paymentID || entry.SourceType != sourceType {
+			continue
+		}
+		candidate := entry
+		if found == nil || candidate.CreatedAt.Before(found.CreatedAt) ||
+			(candidate.CreatedAt.Equal(found.CreatedAt) && candidate.ID < found.ID) {
+			found = &candidate
+		}
+	}
+	if found == nil {
+		return domain.JournalEntry{}, ErrEntryNotFound
+	}
+	return *found, nil
+}
+
 func (r *fakeEntries) List(_ context.Context, tenantID string, filter EntryFilter, after *EntryCursor, limit int) ([]domain.JournalEntry, error) {
 	var out []domain.JournalEntry
 	for _, entry := range r.byID {
@@ -284,6 +302,42 @@ func TestRecordCaptureSplitsAmountAndFee(t *testing.T) {
 		balances[domain.AccountMerchantPayable] != 97000 ||
 		balances[domain.AccountPlatformFeeRevenue] != 3000 {
 		t.Fatalf("balances = %+v", balances)
+	}
+}
+
+func TestPostedCaptureFeeReadsFeeFromCaptureEntry(t *testing.T) {
+	h := newServiceHarness(t)
+	if _, err := h.service.RecordCapture(context.Background(), captureCommand(t)); err != nil {
+		t.Fatalf("RecordCapture() unexpected error = %v", err)
+	}
+	fee, err := h.service.PostedCaptureFee(context.Background(), "ten_1", "pay_1", "EUR")
+	if err != nil {
+		t.Fatalf("PostedCaptureFee() unexpected error = %v", err)
+	}
+	if fee.MinorUnits != 3000 || fee.Currency != "EUR" {
+		t.Fatalf("PostedCaptureFee() = %+v, want 3000 EUR", fee)
+	}
+	if _, err := h.service.PostedCaptureFee(context.Background(), "ten_1", "pay_1", "USD"); !errors.Is(err, domain.ErrCurrencyMismatch) {
+		t.Fatalf("currency mismatch error = %v, want %v", err, domain.ErrCurrencyMismatch)
+	}
+	if _, err := h.service.PostedCaptureFee(context.Background(), "ten_1", "pay_missing", "EUR"); !errors.Is(err, ErrEntryNotFound) {
+		t.Fatalf("missing capture error = %v, want %v", err, ErrEntryNotFound)
+	}
+}
+
+func TestPostedCaptureFeeZeroWhenCaptureHasNoFee(t *testing.T) {
+	h := newServiceHarness(t)
+	cmd := captureCommand(t)
+	cmd.Fee = domain.Money{Currency: "EUR"}
+	if _, err := h.service.RecordCapture(context.Background(), cmd); err != nil {
+		t.Fatalf("RecordCapture() unexpected error = %v", err)
+	}
+	fee, err := h.service.PostedCaptureFee(context.Background(), "ten_1", "pay_1", "EUR")
+	if err != nil {
+		t.Fatalf("PostedCaptureFee() unexpected error = %v", err)
+	}
+	if fee.MinorUnits != 0 || fee.Currency != "EUR" {
+		t.Fatalf("PostedCaptureFee() = %+v, want 0 EUR", fee)
 	}
 }
 

@@ -44,6 +44,7 @@ type EntryRepository interface {
 	Create(ctx context.Context, entry domain.JournalEntry) (bool, error)
 	GetByID(ctx context.Context, tenantID, id string) (domain.JournalEntry, error)
 	GetBySource(ctx context.Context, tenantID string, sourceType domain.SourceType, sourceID string) (domain.JournalEntry, error)
+	GetByPaymentSource(ctx context.Context, tenantID, paymentID string, sourceType domain.SourceType) (domain.JournalEntry, error)
 	List(ctx context.Context, tenantID string, filter EntryFilter, after *EntryCursor, limit int) ([]domain.JournalEntry, error)
 }
 

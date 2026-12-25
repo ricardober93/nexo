@@ -111,6 +111,31 @@ func (r *EntryRepository) GetBySource(ctx context.Context, tenantID string, sour
 	return toDomainEntry(row, toDomainPostings(postings, row.Currency)), nil
 }
 
+// GetByPaymentSource returns the first entry of a source type registered for a
+// payment.
+func (r *EntryRepository) GetByPaymentSource(ctx context.Context, tenantID, paymentID string, sourceType domain.SourceType) (domain.JournalEntry, error) {
+	if err := postgres.RequireTenant(tenantID); err != nil {
+		return domain.JournalEntry{}, err
+	}
+	q := r.queries(ctx)
+	row, err := q.GetJournalEntryByPaymentSource(ctx, ledgerstore.GetJournalEntryByPaymentSourceParams{
+		TenantID:   tenantID,
+		PaymentID:  paymentID,
+		SourceType: string(sourceType),
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.JournalEntry{}, application.ErrEntryNotFound
+	}
+	if err != nil {
+		return domain.JournalEntry{}, fmt.Errorf("get journal entry by payment source: %w", err)
+	}
+	postings, err := q.ListLedgerPostingsByEntry(ctx, ledgerstore.ListLedgerPostingsByEntryParams{TenantID: tenantID, EntryID: row.ID})
+	if err != nil {
+		return domain.JournalEntry{}, fmt.Errorf("list journal postings: %w", err)
+	}
+	return toDomainEntry(row, toDomainPostings(postings, row.Currency)), nil
+}
+
 // List returns entries in chronological order with their postings.
 func (r *EntryRepository) List(ctx context.Context, tenantID string, filter application.EntryFilter, after *application.EntryCursor, limit int) ([]domain.JournalEntry, error) {
 	if err := postgres.RequireTenant(tenantID); err != nil {

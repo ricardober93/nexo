@@ -15,7 +15,7 @@ implemented_by:
     name: "DeepSeek V4.1 Flash"
     version: "1214"
     reasoning_effort: "high"
-last_implementation_at: "2026-12-25T23:25:06Z"
+last_implementation_at: "2026-12-25T23:44:13Z"
 ---
 
 # Reembolsos y compensacion
@@ -32,6 +32,8 @@ Permitir reembolsos parciales y totales seguros sobre pagos capturados: reserva 
 - Un reembolso incierto (UNKNOWN) conserva su reserva hasta que la evidencia confirme exito o ausencia de efecto; se descarta liberar la reserva por timeout.
 - La clave de idempotencia enviada al proveedor deriva del `refund_id`; se descarta generar una clave nueva en cada reintento.
 - El estado del pago se deriva de los reembolsos liquidados (PARTIALLY_REFUNDED o REFUNDED) y no de los solo reservados; se descarta marcar REFUNDED con reservas pendientes.
+- Tras confirmar la reserva, la llamada al proveedor y la liquidacion usan un contexto desacoplado de la cancelacion del cliente; un proceso que muere deja el reembolso en `PROCESSING` y el worker lo recupera con la misma clave estable.
+- La comision a revertir se lee del asiento de captura publicado mediante el puerto de ledger, no se recalcula con la configuracion vigente de comisiones.
 - Out of scope: reembolsos fuera de la ventana del proveedor, reembolsos a otro medio de pago, disputas o chargebacks y reembolsos manuales de comision.
 
 ## Phases
@@ -118,8 +120,25 @@ func (s *RecoveryService) ResolveUnknownRefunds(ctx context.Context, limit int) 
 - [x] Escribir las pruebas de integracion de recuperacion, liberacion de reserva, evidencia duplicada y evento unico.
 - [x] Verificar typecheck, lint y todas las suites de pruebas con los comandos de verificacion del proyecto, y comprobar el comportamiento de la fase en la app en ejecucion. Corregir los problemas si los hay.
 
+### Phase 3: Correcciones de revision independiente
+
+Corrige los dos bloqueantes detectados antes de archivar: reembolsos `PROCESSING` atascados y reversion de comision dependiente de configuracion mutable.
+
+**Tests**
+
+- `internal/payments/application/refund_recovery_test.go`: resolucion por evidencia de reembolsos `PROCESSING`, recuperacion por `GetStatus`, reintento con clave estable cuando el proveedor no conoce el reembolso y conservacion de reserva si el reintento es incierto; reversión con la comision del asiento de captura tras cambiar la configuracion de comisiones.
+- `internal/ledger/application/ledger_service_test.go`: `PostedCaptureFee` lee la comision del asiento de captura y devuelve cero cuando la captura no tuvo comision.
+- `tests/integration/refund_recovery_test.go`: la liquidacion sobrevive a la cancelacion del llamador tras reservar; el worker recupera un reembolso `PROCESSING` atascado reintentando con la misma clave; un reembolso total revierte la comision realmente publicada aunque la configuracion haya cambiado.
+
+- [x] Desacoplar la llamada al proveedor y la liquidacion del contexto de la peticion tras confirmar la reserva, y completar la idempotencia si el reembolso ya es final.
+- [x] Recuperar tambien reembolsos `PROCESSING` con `ListOpenRefunds`/`ResolveOpenRefunds`, reintentando con la clave estable si el proveedor no los conoce y permitiendo evidencia desde `PROCESSING`.
+- [x] Resolver registros de idempotencia de reembolso en `RecoverPending` completando la respuesta almacenada cuando el reembolso llega a estado final.
+- [x] Exponer `PostedCaptureFee` en el puerto de ledger y usarlo en la liquidacion de reembolsos en lugar de recalcular la comision con la configuracion vigente.
+- [x] Escribir pruebas unitarias y de integracion de cancelacion tras reservar, `PROCESSING` atascado y cambio de configuracion de comisiones.
+- [x] Verificar typecheck, lint, pruebas con `-race` e integracion completa con `make verify`.
+
 ## Next step
 
-All phases are implemented. Review the change and archive it with `/opsx-archive` (or `/openspec-archive-change`).
+All phases are implemented and review blockers are fixed. Re-run the independent review and archive the change with `/opsx-archive` (or `/openspec-archive-change`).
 
 Reembolsar sin pasarse del saldo ni duplicar la devolucion. 🐢 💨

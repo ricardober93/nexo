@@ -38,6 +38,37 @@ func (q *Queries) GetJournalEntry(ctx context.Context, arg GetJournalEntryParams
 	return i, err
 }
 
+const getJournalEntryByPaymentSource = `-- name: GetJournalEntryByPaymentSource :one
+SELECT id, tenant_id, currency, source_type, source_id, payment_id, reversal_of, description, created_at
+FROM ledger_journal_entries
+WHERE tenant_id = $1 AND payment_id = $2 AND source_type = $3
+ORDER BY created_at ASC, id ASC
+LIMIT 1
+`
+
+type GetJournalEntryByPaymentSourceParams struct {
+	TenantID   string
+	PaymentID  string
+	SourceType string
+}
+
+func (q *Queries) GetJournalEntryByPaymentSource(ctx context.Context, arg GetJournalEntryByPaymentSourceParams) (LedgerJournalEntry, error) {
+	row := q.db.QueryRow(ctx, getJournalEntryByPaymentSource, arg.TenantID, arg.PaymentID, arg.SourceType)
+	var i LedgerJournalEntry
+	err := row.Scan(
+		&i.ID,
+		&i.TenantID,
+		&i.Currency,
+		&i.SourceType,
+		&i.SourceID,
+		&i.PaymentID,
+		&i.ReversalOf,
+		&i.Description,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const getJournalEntryBySource = `-- name: GetJournalEntryBySource :one
 SELECT id, tenant_id, currency, source_type, source_id, payment_id, reversal_of, description, created_at
 FROM ledger_journal_entries

@@ -154,53 +154,93 @@ func (s *RecoveryService) RecoverPending(ctx context.Context, limit int) (Recove
 	return report, errors.Join(errs...)
 }
 
-// ResolveUnknownRefunds queries the provider with the refund's stable key for
-// up to limit UNKNOWN refunds and resolves each one from evidence: a succeeded
-// operation settles the refund, while a failed or unknown-at-provider operation
-// releases the reservation. Refunds with an uncertain provider answer remain
-// UNKNOWN for the next run.
-func (s *RecoveryService) ResolveUnknownRefunds(ctx context.Context, limit int) (RecoveryReport, error) {
+// ResolveOpenRefunds queries the provider with the refund's stable key for up
+// to limit PROCESSING and UNKNOWN refunds and resolves each one from evidence:
+// a succeeded operation settles the refund, a failed operation releases the
+// reservation, and a PROCESSING refund unknown to the provider is retried with
+// the same stable key. UNKNOWN refunds not found at the provider release their
+// reservation. Refunds with an uncertain provider answer remain open for the
+// next run.
+func (s *RecoveryService) ResolveOpenRefunds(ctx context.Context, limit int) (RecoveryReport, error) {
 	if limit <= 0 {
 		limit = defaultRecoveryBatchSize
 	}
-	refunds, err := s.refunds.ListUnknownRefunds(ctx, limit)
+	refunds, err := s.refunds.ListOpenRefunds(ctx, limit)
 	if err != nil {
-		return RecoveryReport{}, fmt.Errorf("list unknown refunds: %w", err)
+		return RecoveryReport{}, fmt.Errorf("list open refunds: %w", err)
 	}
 	report := RecoveryReport{Scanned: len(refunds)}
 	var errs []error
 	for _, refund := range refunds {
-		status, err := s.gateway.GetStatus(ctx, providers.StatusRequest{
-			ProviderID:     refund.ProviderID,
-			IdempotencyKey: providerRefundIdempotencyKey(refund.ID),
-		})
+		completed, err := s.resolveOpenRefund(ctx, refund)
 		if err != nil {
 			report.StillUnknown++
-			errs = append(errs, fmt.Errorf("query refund %s status: %w", refund.ID, err))
+			errs = append(errs, err)
 			continue
 		}
-		cmd := ResolveRefundCommand{
-			TenantID:          refund.TenantID,
-			RefundID:          refund.ID,
-			ProviderReference: status.ProviderReference,
-		}
-		switch status.Status {
-		case providers.StatusSucceeded:
-			cmd.Outcome = "SETTLED"
-		case providers.StatusFailed, providers.StatusNotFound:
-			cmd.Outcome = "FAILED"
-		default:
+		if completed {
+			report.Completed++
+		} else {
 			report.StillUnknown++
-			continue
 		}
-		if err := s.refundDeps().resolveFromEvidence(ctx, cmd); err != nil {
-			report.StillUnknown++
-			errs = append(errs, fmt.Errorf("resolve refund %s: %w", refund.ID, err))
-			continue
-		}
-		report.Completed++
 	}
 	return report, errors.Join(errs...)
+}
+
+func (s *RecoveryService) resolveOpenRefund(ctx context.Context, refund domain.Refund) (bool, error) {
+	status, err := s.gateway.GetStatus(ctx, providers.StatusRequest{
+		ProviderID:     refund.ProviderID,
+		IdempotencyKey: providerRefundIdempotencyKey(refund.ID),
+	})
+	if err != nil {
+		return false, fmt.Errorf("query refund %s status: %w", refund.ID, err)
+	}
+	cmd := ResolveRefundCommand{
+		TenantID:          refund.TenantID,
+		RefundID:          refund.ID,
+		ProviderReference: status.ProviderReference,
+	}
+	switch status.Status {
+	case providers.StatusSucceeded:
+		cmd.Outcome = "SETTLED"
+	case providers.StatusFailed:
+		cmd.Outcome = "FAILED"
+	case providers.StatusNotFound:
+		if refund.Status == domain.RefundProcessing {
+			// The process may have died after reserving but before calling the
+			// provider. Re-drive the operation with the same stable key; the
+			// provider is idempotent and returns the original result if it had
+			// already processed it.
+			result, callErr := s.gateway.Refund(ctx, providers.RefundRequest{
+				ProviderID:     refund.ProviderID,
+				IdempotencyKey: providerRefundIdempotencyKey(refund.ID),
+				PaymentID:      refund.PaymentID,
+				RefundID:       refund.ID,
+				Amount: providers.Amount{
+					MinorUnits: refund.Amount.MinorUnits,
+					Currency:   string(refund.Amount.Currency),
+				},
+			})
+			attempt := mapProviderResult(result, callErr)
+			switch attempt.Status {
+			case domain.AttemptSucceeded:
+				cmd.Outcome = "SETTLED"
+				cmd.ProviderReference = attempt.ProviderReference
+			case domain.AttemptFailed:
+				cmd.Outcome = "FAILED"
+			default:
+				return false, nil
+			}
+		} else {
+			cmd.Outcome = "FAILED"
+		}
+	default:
+		return false, nil
+	}
+	if err := s.refundDeps().resolveFromEvidence(ctx, cmd); err != nil {
+		return false, fmt.Errorf("resolve refund %s: %w", refund.ID, err)
+	}
+	return true, nil
 }
 
 func (s *RecoveryService) refundDeps() refundDeps {
@@ -209,7 +249,6 @@ func (s *RecoveryService) refundDeps() refundDeps {
 		refunds:  s.refunds,
 		history:  s.history,
 		ledger:   s.ledger,
-		fees:     s.fees,
 		events:   s.events,
 		uow:      s.uow,
 		clock:    s.clock,
@@ -218,6 +257,9 @@ func (s *RecoveryService) refundDeps() refundDeps {
 }
 
 func (s *RecoveryService) recoverRecord(ctx context.Context, rec IdempotencyRecord) (recoveryOutcome, error) {
+	if rec.Operation == OperationRefundPayment {
+		return s.recoverRefundRecord(ctx, rec)
+	}
 	if rec.Operation != OperationAuthorizePayment {
 		return s.releaseUnknown(ctx, rec)
 	}
@@ -329,6 +371,56 @@ func (s *RecoveryService) settleResolved(ctx context.Context, rec IdempotencyRec
 	return recoveryOutcome{completed: true, retried: retried}, nil
 }
 
+func (s *RecoveryService) recoverRefundRecord(ctx context.Context, rec IdempotencyRecord) (recoveryOutcome, error) {
+	refund, err := s.getRefund(ctx, rec.TenantID, rec.ResourceID)
+	if err != nil {
+		if errors.Is(err, ErrRefundNotFound) {
+			return s.releaseUnknown(ctx, rec)
+		}
+		return recoveryOutcome{}, err
+	}
+	if !refund.Status.IsFinal() {
+		completed, err := s.resolveOpenRefund(ctx, refund)
+		if err != nil {
+			return recoveryOutcome{}, err
+		}
+		if !completed {
+			return s.releaseUnknown(ctx, rec)
+		}
+		refund, err = s.getRefund(ctx, rec.TenantID, rec.ResourceID)
+		if err != nil {
+			return recoveryOutcome{}, err
+		}
+	}
+	if !refund.Status.IsFinal() {
+		return s.releaseUnknown(ctx, rec)
+	}
+	if _, err := s.completeStoredRefund(ctx, rec, refund); err != nil {
+		return recoveryOutcome{}, err
+	}
+	return recoveryOutcome{completed: true}, nil
+}
+
+func (s *RecoveryService) completeStoredRefund(ctx context.Context, rec IdempotencyRecord, refund domain.Refund) (domain.Refund, error) {
+	response, err := s.presenter.Refunded(refund)
+	if err != nil {
+		return domain.Refund{}, err
+	}
+	err = s.uow.WithinTenantTx(ctx, rec.TenantID, func(ctx context.Context) error {
+		if err := s.idempotency.Complete(ctx, rec.TenantID, rec.Operation, rec.Key, response); err != nil {
+			if errors.Is(err, ErrIdempotencyRecordNotFound) {
+				return nil
+			}
+			return err
+		}
+		return nil
+	})
+	if err != nil {
+		return domain.Refund{}, err
+	}
+	return refund, nil
+}
+
 func (s *RecoveryService) settle(ctx context.Context, rec IdempotencyRecord, payment domain.PaymentIntent, op ProviderOperation, result domain.AttemptResult) (domain.PaymentIntent, error) {
 	apply := applyAttemptResult(op.Type, op.AttemptID)
 	if apply == nil {
@@ -402,6 +494,19 @@ func (s *RecoveryService) getPayment(ctx context.Context, tenantID, paymentID st
 		return domain.PaymentIntent{}, err
 	}
 	return payment, nil
+}
+
+func (s *RecoveryService) getRefund(ctx context.Context, tenantID, refundID string) (domain.Refund, error) {
+	var refund domain.Refund
+	err := s.uow.WithinTenantTx(ctx, tenantID, func(ctx context.Context) error {
+		var getErr error
+		refund, getErr = s.refunds.Get(ctx, tenantID, refundID)
+		return getErr
+	})
+	if err != nil {
+		return domain.Refund{}, err
+	}
+	return refund, nil
 }
 
 func (s *RecoveryService) getProviderOperation(ctx context.Context, tenantID, attemptID string) (ProviderOperation, error) {

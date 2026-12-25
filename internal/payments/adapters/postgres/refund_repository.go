@@ -140,13 +140,14 @@ func (r *RefundRepository) ListByPayment(ctx context.Context, tenantID, paymentI
 	return out, nil
 }
 
-// ListUnknownRefunds returns UNKNOWN refunds across tenants for the recovery
-// worker. Like the expired-idempotency claim, it runs without tenant context;
-// the worker role is expected to bypass RLS in least-privilege deployments.
-func (r *RefundRepository) ListUnknownRefunds(ctx context.Context, limit int) ([]domain.Refund, error) {
-	rows, err := r.queries(ctx).ListUnknownRefunds(ctx, int32(limit))
+// ListOpenRefunds returns PROCESSING and UNKNOWN refunds across tenants for the
+// recovery worker. Like the expired-idempotency claim, it runs without tenant
+// context; the worker role is expected to bypass RLS in least-privilege
+// deployments.
+func (r *RefundRepository) ListOpenRefunds(ctx context.Context, limit int) ([]domain.Refund, error) {
+	rows, err := r.queries(ctx).ListOpenRefunds(ctx, int32(limit))
 	if err != nil {
-		return nil, fmt.Errorf("list unknown refunds: %w", err)
+		return nil, fmt.Errorf("list open refunds: %w", err)
 	}
 	out := make([]domain.Refund, 0, len(rows))
 	for _, row := range rows {

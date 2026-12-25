@@ -41,6 +41,13 @@ SELECT id, tenant_id, currency, source_type, source_id, payment_id, reversal_of,
 FROM ledger_journal_entries
 WHERE tenant_id = $1 AND source_type = $2 AND source_id = $3;
 
+-- name: GetJournalEntryByPaymentSource :one
+SELECT id, tenant_id, currency, source_type, source_id, payment_id, reversal_of, description, created_at
+FROM ledger_journal_entries
+WHERE tenant_id = $1 AND payment_id = $2 AND source_type = $3
+ORDER BY created_at ASC, id ASC
+LIMIT 1;
+
 -- name: ListLedgerPostingsByEntry :many
 SELECT id, tenant_id, entry_id, account_id, direction, amount_minor
 FROM ledger_postings

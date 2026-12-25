@@ -117,6 +117,48 @@ func (q *Queries) GetRefundForUpdate(ctx context.Context, arg GetRefundForUpdate
 	return i, err
 }
 
+const listOpenRefunds = `-- name: ListOpenRefunds :many
+SELECT id, tenant_id, payment_id, provider_id, amount_minor, currency,
+       status, provider_reference, failure_class, reason, created_at, updated_at
+FROM payments_refunds
+WHERE status IN ('PROCESSING', 'UNKNOWN')
+ORDER BY updated_at ASC, id ASC
+LIMIT $1
+`
+
+func (q *Queries) ListOpenRefunds(ctx context.Context, limit int32) ([]PaymentsRefund, error) {
+	rows, err := q.db.Query(ctx, listOpenRefunds, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []PaymentsRefund{}
+	for rows.Next() {
+		var i PaymentsRefund
+		if err := rows.Scan(
+			&i.ID,
+			&i.TenantID,
+			&i.PaymentID,
+			&i.ProviderID,
+			&i.AmountMinor,
+			&i.Currency,
+			&i.Status,
+			&i.ProviderReference,
+			&i.FailureClass,
+			&i.Reason,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listRefundsByPayment = `-- name: ListRefundsByPayment :many
 SELECT id, tenant_id, payment_id, provider_id, amount_minor, currency,
        status, provider_reference, failure_class, reason, created_at, updated_at
@@ -237,48 +279,6 @@ type ListSucceededRefundsByPaymentParams struct {
 
 func (q *Queries) ListSucceededRefundsByPayment(ctx context.Context, arg ListSucceededRefundsByPaymentParams) ([]PaymentsRefund, error) {
 	rows, err := q.db.Query(ctx, listSucceededRefundsByPayment, arg.TenantID, arg.PaymentID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []PaymentsRefund{}
-	for rows.Next() {
-		var i PaymentsRefund
-		if err := rows.Scan(
-			&i.ID,
-			&i.TenantID,
-			&i.PaymentID,
-			&i.ProviderID,
-			&i.AmountMinor,
-			&i.Currency,
-			&i.Status,
-			&i.ProviderReference,
-			&i.FailureClass,
-			&i.Reason,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listUnknownRefunds = `-- name: ListUnknownRefunds :many
-SELECT id, tenant_id, payment_id, provider_id, amount_minor, currency,
-       status, provider_reference, failure_class, reason, created_at, updated_at
-FROM payments_refunds
-WHERE status = 'UNKNOWN'
-ORDER BY updated_at ASC, id ASC
-LIMIT $1
-`
-
-func (q *Queries) ListUnknownRefunds(ctx context.Context, limit int32) ([]PaymentsRefund, error) {
-	rows, err := q.db.Query(ctx, listUnknownRefunds, limit)
 	if err != nil {
 		return nil, err
 	}

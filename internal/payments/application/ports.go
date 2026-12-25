@@ -58,8 +58,9 @@ type RefundRepository interface {
 	Update(ctx context.Context, refund domain.Refund) error
 	ListByPayment(ctx context.Context, tenantID, paymentID string, after *RefundCursor, limit int) ([]domain.Refund, error)
 	ListSucceededByPayment(ctx context.Context, tenantID, paymentID string) ([]domain.Refund, error)
-	// ListUnknownRefunds is the worker query over UNKNOWN refunds across tenants.
-	ListUnknownRefunds(ctx context.Context, limit int) ([]domain.Refund, error)
+	// ListOpenRefunds is the worker query over PROCESSING and UNKNOWN refunds
+	// across tenants.
+	ListOpenRefunds(ctx context.Context, limit int) ([]domain.Refund, error)
 }
 
 // AttemptRepository persists provider attempts.
@@ -102,6 +103,7 @@ type IDGenerator interface {
 type LedgerPoster interface {
 	RecordCapture(ctx context.Context, cmd ledgerapplication.RecordCaptureCommand) (ledgerdomain.JournalEntry, error)
 	RecordRefund(ctx context.Context, cmd ledgerapplication.RecordRefundCommand) (ledgerdomain.JournalEntry, error)
+	PostedCaptureFee(ctx context.Context, tenantID, paymentID, currency string) (ledgerdomain.Money, error)
 }
 
 // CaptureFeeSchedule resolves the platform fee of a capture for a tenant and

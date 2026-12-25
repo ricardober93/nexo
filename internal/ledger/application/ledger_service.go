@@ -172,6 +172,47 @@ func (s *LedgerService) RecordCapture(ctx context.Context, cmd RecordCaptureComm
 	return result, nil
 }
 
+// PostedCaptureFee returns the platform fee actually posted in the capture
+// journal entry of a payment. Refunds use this immutable posted fee instead of
+// recomputing it from the current fee configuration.
+func (s *LedgerService) PostedCaptureFee(ctx context.Context, tenantID, paymentID, currency string) (domain.Money, error) {
+	if tenantID == "" || paymentID == "" {
+		return domain.Money{}, fmt.Errorf("%w: tenant and payment are required", domain.ErrInvalidArgument)
+	}
+	var fee domain.Money
+	err := s.uow.WithinTenantTx(ctx, tenantID, func(ctx context.Context) error {
+		entry, err := s.entries.GetByPaymentSource(ctx, tenantID, paymentID, domain.SourceCapture)
+		if err != nil {
+			return err
+		}
+		if currency != "" && entry.Currency != currency {
+			return fmt.Errorf("%w: capture %s does not match %s", domain.ErrCurrencyMismatch, entry.Currency, currency)
+		}
+		zero, err := domain.ZeroMoney(entry.Currency)
+		if err != nil {
+			return err
+		}
+		fee = zero
+		for _, posting := range entry.Postings {
+			account, err := s.accounts.Get(ctx, tenantID, posting.AccountID)
+			if err != nil {
+				return err
+			}
+			if account.Type == domain.AccountPlatformFeeRevenue && posting.Direction == domain.DirectionCredit {
+				fee, err = fee.Add(posting.Amount)
+				if err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return domain.Money{}, err
+	}
+	return fee, nil
+}
+
 // RecordRefundCommand records a settled refund with the captured fee context
 // needed to reverse the fee proportionally.
 type RecordRefundCommand struct {

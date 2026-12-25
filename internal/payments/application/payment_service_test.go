@@ -161,10 +161,10 @@ func (r *fakeRefunds) ListSucceededByPayment(ctx context.Context, tenantID, paym
 	return out, nil
 }
 
-func (r *fakeRefunds) ListUnknownRefunds(_ context.Context, limit int) ([]domain.Refund, error) {
+func (r *fakeRefunds) ListOpenRefunds(_ context.Context, limit int) ([]domain.Refund, error) {
 	out := make([]domain.Refund, 0)
 	for _, refund := range r.items {
-		if refund.Status == domain.RefundUnknown {
+		if refund.Status == domain.RefundUnknown || refund.Status == domain.RefundProcessing {
 			out = append(out, refund)
 		}
 	}
@@ -633,6 +633,16 @@ func (p *fakeLedgerPoster) RecordCapture(_ context.Context, cmd ledgerapplicatio
 		SourceType: ledgerdomain.SourceCapture,
 		SourceID:   cmd.CaptureOperationID,
 	}, nil
+}
+
+func (p *fakeLedgerPoster) PostedCaptureFee(_ context.Context, tenantID, paymentID, currency string) (ledgerdomain.Money, error) {
+	for i := len(p.calls) - 1; i >= 0; i-- {
+		call := p.calls[i]
+		if call.TenantID == tenantID && call.PaymentID == paymentID && call.Fee.Currency == currency {
+			return call.Fee, nil
+		}
+	}
+	return ledgerdomain.Money{}, ledgerapplication.ErrEntryNotFound
 }
 
 func (p *fakeLedgerPoster) RecordRefund(_ context.Context, cmd ledgerapplication.RecordRefundCommand) (ledgerdomain.JournalEntry, error) {

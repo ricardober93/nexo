@@ -51,10 +51,10 @@ FROM payments_refunds
 WHERE tenant_id = $1 AND payment_id = $2 AND status = 'SUCCEEDED'
 ORDER BY created_at ASC, id ASC;
 
--- name: ListUnknownRefunds :many
+-- name: ListOpenRefunds :many
 SELECT id, tenant_id, payment_id, provider_id, amount_minor, currency,
        status, provider_reference, failure_class, reason, created_at, updated_at
 FROM payments_refunds
-WHERE status = 'UNKNOWN'
+WHERE status IN ('PROCESSING', 'UNKNOWN')
 ORDER BY updated_at ASC, id ASC
 LIMIT sqlc.arg('limit');

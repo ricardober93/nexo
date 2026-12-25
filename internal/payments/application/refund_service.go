@@ -15,6 +15,10 @@ import (
 	"github.com/ricardober93/nexo/internal/providers"
 )
 
+// refundPostReservationTimeout bounds the provider call and settlement that
+// happen after a refund reservation is committed.
+const refundPostReservationTimeout = 30 * time.Second
+
 // RefundPaymentCommand requests a partial or total refund over a captured
 // payment. IdempotencyKey is mandatory.
 type RefundPaymentCommand struct {
@@ -100,7 +104,14 @@ func (s *PaymentService) RefundPayment(ctx context.Context, cmd RefundPaymentCom
 		return s.handleExistingRefundIdempotency(ctx, existing, hash)
 	}
 
-	result, callErr := s.gateway.Refund(ctx, providers.RefundRequest{
+	// Once the reservation is committed, the provider call and settlement must
+	// not be aborted by a client disconnect: the refund is already visible as
+	// PROCESSING and recovery resolves it if this process dies. A bounded
+	// context detached from the caller cancellation keeps the request alive
+	// long enough to settle.
+	settleCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), refundPostReservationTimeout)
+	defer cancel()
+	result, callErr := s.gateway.Refund(settleCtx, providers.RefundRequest{
 		ProviderID:     s.defaultProviderID,
 		IdempotencyKey: providerRefundIdempotencyKey(reserved.ID),
 		PaymentID:      reserved.PaymentID,
@@ -111,7 +122,7 @@ func (s *PaymentService) RefundPayment(ctx context.Context, cmd RefundPaymentCom
 		},
 	})
 	attemptResult := mapProviderResult(result, callErr)
-	return s.settleRefund(ctx, cmd.TenantID, cmd.IdempotencyKey, reserved.ID, attemptResult)
+	return s.settleRefund(settleCtx, cmd.TenantID, cmd.IdempotencyKey, reserved.ID, attemptResult)
 }
 
 // GetRefund returns a refund scoped to its tenant.
@@ -231,7 +242,6 @@ type refundDeps struct {
 	refunds  RefundRepository
 	history  HistoryRepository
 	ledger   LedgerPoster
-	fees     CaptureFeeSchedule
 	events   EventPublisher
 	uow      UnitOfWork
 	clock    Clock
@@ -244,7 +254,6 @@ func (s *PaymentService) refundDeps() refundDeps {
 		refunds:  s.refunds,
 		history:  s.history,
 		ledger:   s.ledger,
-		fees:     s.fees,
 		events:   s.events,
 		uow:      s.uow,
 		clock:    s.clock,
@@ -252,8 +261,8 @@ func (s *PaymentService) refundDeps() refundDeps {
 	}
 }
 
-// ResolveRefundFromEvidence settles or releases an UNKNOWN refund from
-// external evidence. Processing the same evidence twice is a no-op.
+// ResolveRefundFromEvidence settles or releases a PROCESSING or UNKNOWN refund
+// from external evidence. Processing the same evidence twice is a no-op.
 func (s *PaymentService) ResolveRefundFromEvidence(ctx context.Context, cmd ResolveRefundCommand) error {
 	return s.refundDeps().resolveFromEvidence(ctx, cmd)
 }
@@ -310,7 +319,7 @@ func (d refundDeps) resolveFromEvidence(ctx context.Context, cmd ResolveRefundCo
 			}
 			return fmt.Errorf("%w: refund is already %s", ErrRefundConflict, refund.Status)
 		}
-		if refund.Status != domain.RefundUnknown {
+		if refund.Status != domain.RefundUnknown && refund.Status != domain.RefundProcessing {
 			return fmt.Errorf("%w: cannot resolve a refund in status %s from evidence", ErrRefundConflict, refund.Status)
 		}
 
@@ -345,6 +354,13 @@ func (s *PaymentService) settleRefund(ctx context.Context, tenantID, idempotency
 			return err
 		}
 		if refund.Status.IsFinal() {
+			response, err := s.presenter.Refunded(refund)
+			if err != nil {
+				return err
+			}
+			if err := s.idempotency.Complete(ctx, tenantID, OperationRefundPayment, idempotencyKey, response); err != nil {
+				return err
+			}
 			settled = refund
 			return nil
 		}
@@ -395,9 +411,11 @@ func (d refundDeps) applyResult(ctx context.Context, tenantID string, refund dom
 			MinorUnits: capturedAmount.MinorUnits,
 			Currency:   string(capturedAmount.Currency),
 		}
-		capturedFee, err = d.fees.CaptureFee(ctx, tenantID, refund.ProviderID, capturedMoney)
+		// Use the fee actually posted in the capture entry, not the current
+		// fee configuration, so fee config changes cannot skew reversals.
+		capturedFee, err = d.ledger.PostedCaptureFee(ctx, tenantID, refund.PaymentID, string(capturedAmount.Currency))
 		if err != nil {
-			return domain.Refund{}, fmt.Errorf("resolve captured fee: %w", err)
+			return domain.Refund{}, fmt.Errorf("resolve posted capture fee: %w", err)
 		}
 		alreadyReversed, err = d.alreadyReversedFee(ctx, tenantID, refund.PaymentID, capturedFee, capturedMoney)
 		if err != nil {
