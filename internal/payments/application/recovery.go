@@ -22,6 +22,8 @@ type RecoveryDependencies struct {
 	Payments           PaymentRepository
 	Attempts           AttemptRepository
 	History            HistoryRepository
+	Refunds            RefundRepository
+	Events             EventPublisher
 	Gateway            providers.Gateway
 	UnitOfWork         UnitOfWork
 	Clock              Clock
@@ -51,6 +53,8 @@ type RecoveryService struct {
 	payments    PaymentRepository
 	attempts    AttemptRepository
 	history     HistoryRepository
+	refunds     RefundRepository
+	events      EventPublisher
 	gateway     providers.Gateway
 	uow         UnitOfWork
 	clock       Clock
@@ -67,9 +71,9 @@ type RecoveryService struct {
 // NewRecoveryService validates dependencies and builds the recovery service.
 func NewRecoveryService(deps RecoveryDependencies) (*RecoveryService, error) {
 	if deps.Idempotency == nil || deps.ProviderOperations == nil || deps.Payments == nil ||
-		deps.Attempts == nil || deps.History == nil || deps.Gateway == nil ||
-		deps.UnitOfWork == nil || deps.Clock == nil || deps.IDs == nil || deps.Presenter == nil ||
-		deps.Ledger == nil || deps.Fees == nil {
+		deps.Attempts == nil || deps.History == nil || deps.Refunds == nil || deps.Events == nil ||
+		deps.Gateway == nil || deps.UnitOfWork == nil || deps.Clock == nil || deps.IDs == nil ||
+		deps.Presenter == nil || deps.Ledger == nil || deps.Fees == nil {
 		return nil, errors.New("recovery service: missing dependency")
 	}
 	ownerID := deps.OwnerID
@@ -90,6 +94,8 @@ func NewRecoveryService(deps RecoveryDependencies) (*RecoveryService, error) {
 		payments:    deps.Payments,
 		attempts:    deps.Attempts,
 		history:     deps.History,
+		refunds:     deps.Refunds,
+		events:      deps.Events,
 		gateway:     deps.Gateway,
 		uow:         deps.UnitOfWork,
 		clock:       deps.Clock,
@@ -146,6 +152,69 @@ func (s *RecoveryService) RecoverPending(ctx context.Context, limit int) (Recove
 	}
 	s.observe(report)
 	return report, errors.Join(errs...)
+}
+
+// ResolveUnknownRefunds queries the provider with the refund's stable key for
+// up to limit UNKNOWN refunds and resolves each one from evidence: a succeeded
+// operation settles the refund, while a failed or unknown-at-provider operation
+// releases the reservation. Refunds with an uncertain provider answer remain
+// UNKNOWN for the next run.
+func (s *RecoveryService) ResolveUnknownRefunds(ctx context.Context, limit int) (RecoveryReport, error) {
+	if limit <= 0 {
+		limit = defaultRecoveryBatchSize
+	}
+	refunds, err := s.refunds.ListUnknownRefunds(ctx, limit)
+	if err != nil {
+		return RecoveryReport{}, fmt.Errorf("list unknown refunds: %w", err)
+	}
+	report := RecoveryReport{Scanned: len(refunds)}
+	var errs []error
+	for _, refund := range refunds {
+		status, err := s.gateway.GetStatus(ctx, providers.StatusRequest{
+			ProviderID:     refund.ProviderID,
+			IdempotencyKey: providerRefundIdempotencyKey(refund.ID),
+		})
+		if err != nil {
+			report.StillUnknown++
+			errs = append(errs, fmt.Errorf("query refund %s status: %w", refund.ID, err))
+			continue
+		}
+		cmd := ResolveRefundCommand{
+			TenantID:          refund.TenantID,
+			RefundID:          refund.ID,
+			ProviderReference: status.ProviderReference,
+		}
+		switch status.Status {
+		case providers.StatusSucceeded:
+			cmd.Outcome = "SETTLED"
+		case providers.StatusFailed, providers.StatusNotFound:
+			cmd.Outcome = "FAILED"
+		default:
+			report.StillUnknown++
+			continue
+		}
+		if err := s.refundDeps().resolveFromEvidence(ctx, cmd); err != nil {
+			report.StillUnknown++
+			errs = append(errs, fmt.Errorf("resolve refund %s: %w", refund.ID, err))
+			continue
+		}
+		report.Completed++
+	}
+	return report, errors.Join(errs...)
+}
+
+func (s *RecoveryService) refundDeps() refundDeps {
+	return refundDeps{
+		payments: s.payments,
+		refunds:  s.refunds,
+		history:  s.history,
+		ledger:   s.ledger,
+		fees:     s.fees,
+		events:   s.events,
+		uow:      s.uow,
+		clock:    s.clock,
+		ids:      s.ids,
+	}
 }
 
 func (s *RecoveryService) recoverRecord(ctx context.Context, rec IdempotencyRecord) (recoveryOutcome, error) {

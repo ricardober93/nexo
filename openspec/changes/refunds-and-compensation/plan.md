@@ -15,7 +15,7 @@ implemented_by:
     name: "DeepSeek V4.1 Flash"
     version: "1214"
     reasoning_effort: "high"
-last_implementation_at: "2026-12-25T23:05:21Z"
+last_implementation_at: "2026-12-25T23:25:06Z"
 ---
 
 # Reembolsos y compensacion
@@ -111,15 +111,15 @@ func (s *RecoveryService) ResolveUnknownRefunds(ctx context.Context, limit int) 
 
 - `tests/integration/refund_recovery_test.go`: el proveedor procesa el reembolso y pierde la respuesta; el reembolso queda UNKNOWN con reserva; la recuperacion consulta `GetStatus` con la clave del reembolso y lo liquida con un solo asiento; si la evidencia externa confirma que no se proceso, la reserva se libera y el importe vuelve a estar disponible; procesar la misma evidencia dos veces no duplica estado, asiento ni evento.
 
-- [ ] Implementar `ResolveRefundFromEvidence` con liquidacion o liberacion atomica de la reserva y asiento compensatorio idempotente.
-- [ ] Extender `RecoveryService` con `ResolveUnknownRefunds` usando `GetStatus` y la clave del reembolso.
-- [ ] Conectar la resolucion de reembolsos con el contrato `PaymentResolver` de reconciliacion.
-- [ ] Publicar los eventos de reembolso solo en la transaccion que liquida el reembolso.
-- [ ] Escribir las pruebas de integracion de recuperacion, liberacion de reserva, evidencia duplicada y evento unico.
-- [ ] Verificar typecheck, lint y todas las suites de pruebas con los comandos de verificacion del proyecto, y comprobar el comportamiento de la fase en la app en ejecucion. Corregir los problemas si los hay.
+- [x] Implementar `ResolveRefundFromEvidence` con liquidacion o liberacion atomica de la reserva y asiento compensatorio idempotente.
+- [x] Extender `RecoveryService` con `ResolveUnknownRefunds` usando `GetStatus` y la clave del reembolso.
+- [x] Conectar la resolucion de reembolsos con el contrato `PaymentResolver` de reconciliacion.
+- [x] Publicar los eventos de reembolso solo en la transaccion que liquida el reembolso.
+- [x] Escribir las pruebas de integracion de recuperacion, liberacion de reserva, evidencia duplicada y evento unico.
+- [x] Verificar typecheck, lint y todas las suites de pruebas con los comandos de verificacion del proyecto, y comprobar el comportamiento de la fase en la app en ejecucion. Corregir los problemas si los hay.
 
 ## Next step
 
-Run `/openspec-apply-change` to implement the next phase: Phase 2 (Resolucion de reembolsos inciertos).
+All phases are implemented. Review the change and archive it with `/opsx-archive` (or `/openspec-archive-change`).
 
 Reembolsar sin pasarse del saldo ni duplicar la devolucion. 🐢 💨

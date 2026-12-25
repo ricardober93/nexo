@@ -58,6 +58,8 @@ type RefundRepository interface {
 	Update(ctx context.Context, refund domain.Refund) error
 	ListByPayment(ctx context.Context, tenantID, paymentID string, after *RefundCursor, limit int) ([]domain.Refund, error)
 	ListSucceededByPayment(ctx context.Context, tenantID, paymentID string) ([]domain.Refund, error)
+	// ListUnknownRefunds is the worker query over UNKNOWN refunds across tenants.
+	ListUnknownRefunds(ctx context.Context, limit int) ([]domain.Refund, error)
 }
 
 // AttemptRepository persists provider attempts.

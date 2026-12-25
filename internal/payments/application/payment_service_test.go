@@ -161,6 +161,25 @@ func (r *fakeRefunds) ListSucceededByPayment(ctx context.Context, tenantID, paym
 	return out, nil
 }
 
+func (r *fakeRefunds) ListUnknownRefunds(_ context.Context, limit int) ([]domain.Refund, error) {
+	out := make([]domain.Refund, 0)
+	for _, refund := range r.items {
+		if refund.Status == domain.RefundUnknown {
+			out = append(out, refund)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].UpdatedAt.Equal(out[j].UpdatedAt) {
+			return out[i].UpdatedAt.Before(out[j].UpdatedAt)
+		}
+		return out[i].ID < out[j].ID
+	})
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
 type fakeEventPublisher struct {
 	events []Event
 	err    error

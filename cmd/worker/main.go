@@ -19,6 +19,7 @@ import (
 	"github.com/ricardober93/nexo/internal/platform/config"
 	"github.com/ricardober93/nexo/internal/platform/httpserver"
 	"github.com/ricardober93/nexo/internal/platform/idgen"
+	"github.com/ricardober93/nexo/internal/platform/outbox"
 	"github.com/ricardober93/nexo/internal/platform/postgres"
 	"github.com/ricardober93/nexo/internal/providers"
 	"github.com/ricardober93/nexo/internal/providers/adapters/stub"
@@ -79,6 +80,8 @@ func run() error {
 		Payments:           paymentpostgres.NewPaymentRepository(pool),
 		Attempts:           paymentpostgres.NewAttemptRepository(pool),
 		History:            paymentpostgres.NewHistoryRepository(pool),
+		Refunds:            paymentpostgres.NewRefundRepository(pool),
+		Events:             outbox.NewPublisher(pool),
 		Gateway:            gateway,
 		UnitOfWork:         postgres.NewUnitOfWork(pool),
 		Clock:              clock.System{},
@@ -147,21 +150,35 @@ func runRecovery(
 			return
 		}
 		logger.Error("recovery_failed", "error", err)
+	} else if report.Scanned > 0 {
+		snapshot := metrics.Snapshot()
+		logger.Info("recovery_run",
+			"scanned", report.Scanned,
+			"completed", report.Completed,
+			"retried", report.Retried,
+			"still_unknown", report.StillUnknown,
+			"keys_in_progress", snapshot.KeysInProgress,
+			"keys_recovered", snapshot.KeysRecovered,
+			"keys_retried", snapshot.KeysRetried,
+			"keys_still_unknown", snapshot.KeysStillUnknown,
+		)
+	}
+
+	refundReport, err := recovery.ResolveUnknownRefunds(ctx, batchSize)
+	if err != nil {
+		if ctx.Err() != nil {
+			return
+		}
+		logger.Error("refund_recovery_failed", "error", err)
 		return
 	}
-	if report.Scanned == 0 {
+	if refundReport.Scanned == 0 {
 		return
 	}
-	snapshot := metrics.Snapshot()
-	logger.Info("recovery_run",
-		"scanned", report.Scanned,
-		"completed", report.Completed,
-		"retried", report.Retried,
-		"still_unknown", report.StillUnknown,
-		"keys_in_progress", snapshot.KeysInProgress,
-		"keys_recovered", snapshot.KeysRecovered,
-		"keys_retried", snapshot.KeysRetried,
-		"keys_still_unknown", snapshot.KeysStillUnknown,
+	logger.Info("refund_recovery_run",
+		"scanned", refundReport.Scanned,
+		"completed", refundReport.Completed,
+		"still_unknown", refundReport.StillUnknown,
 	)
 }
 

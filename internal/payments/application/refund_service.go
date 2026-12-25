@@ -198,6 +198,144 @@ func (s *PaymentService) handleExistingRefundIdempotency(ctx context.Context, re
 	}
 }
 
+// ResolveRefundCommand applies external evidence to an UNKNOWN refund.
+type ResolveRefundCommand struct {
+	TenantID          string
+	RefundID          string
+	ProviderReference string
+	Outcome           string // SETTLED or FAILED
+}
+
+// ResolvePaymentCommand mirrors the reconciliation PaymentResolver contract.
+// For refund evidence (Outcome REFUND_SETTLED or REFUND_FAILED), RefundID is
+// optional; when empty, ProviderReference carries the refund id (which is also
+// the stable provider idempotency key).
+type ResolvePaymentCommand struct {
+	TenantID          string
+	PaymentID         string
+	ProviderReference string
+	Operation         string
+	Outcome           string
+	RefundID          string
+}
+
+// PaymentResolver is the reconciliation-facing contract for resolving
+// uncertain operations from external evidence. PaymentService implements the
+// refund outcomes (REFUND_SETTLED and REFUND_FAILED).
+type PaymentResolver interface {
+	ResolveFromEvidence(ctx context.Context, cmd ResolvePaymentCommand) error
+}
+
+type refundDeps struct {
+	payments PaymentRepository
+	refunds  RefundRepository
+	history  HistoryRepository
+	ledger   LedgerPoster
+	fees     CaptureFeeSchedule
+	events   EventPublisher
+	uow      UnitOfWork
+	clock    Clock
+	ids      IDGenerator
+}
+
+func (s *PaymentService) refundDeps() refundDeps {
+	return refundDeps{
+		payments: s.payments,
+		refunds:  s.refunds,
+		history:  s.history,
+		ledger:   s.ledger,
+		fees:     s.fees,
+		events:   s.events,
+		uow:      s.uow,
+		clock:    s.clock,
+		ids:      s.ids,
+	}
+}
+
+// ResolveRefundFromEvidence settles or releases an UNKNOWN refund from
+// external evidence. Processing the same evidence twice is a no-op.
+func (s *PaymentService) ResolveRefundFromEvidence(ctx context.Context, cmd ResolveRefundCommand) error {
+	return s.refundDeps().resolveFromEvidence(ctx, cmd)
+}
+
+// ResolveFromEvidence connects refund resolution with the reconciliation
+// PaymentResolver contract for REFUND_SETTLED and REFUND_FAILED outcomes.
+func (s *PaymentService) ResolveFromEvidence(ctx context.Context, cmd ResolvePaymentCommand) error {
+	outcome := strings.ToUpper(strings.TrimSpace(cmd.Outcome))
+	if outcome != "REFUND_SETTLED" && outcome != "REFUND_FAILED" {
+		return fmt.Errorf("%w: unsupported evidence outcome %q", domain.ErrInvalidArgument, cmd.Outcome)
+	}
+	if operation := strings.ToUpper(strings.TrimSpace(cmd.Operation)); operation != "" && operation != "REFUND" {
+		return fmt.Errorf("%w: unsupported evidence operation %q", domain.ErrInvalidArgument, cmd.Operation)
+	}
+	refundID := cmd.RefundID
+	providerReference := cmd.ProviderReference
+	if refundID == "" {
+		refundID = cmd.ProviderReference
+		providerReference = cmd.ProviderReference
+	}
+	refundOutcome := "SETTLED"
+	if outcome == "REFUND_FAILED" {
+		refundOutcome = "FAILED"
+	}
+	return s.ResolveRefundFromEvidence(ctx, ResolveRefundCommand{
+		TenantID:          cmd.TenantID,
+		RefundID:          refundID,
+		ProviderReference: providerReference,
+		Outcome:           refundOutcome,
+	})
+}
+
+func (d refundDeps) resolveFromEvidence(ctx context.Context, cmd ResolveRefundCommand) error {
+	if cmd.TenantID == "" || cmd.RefundID == "" {
+		return fmt.Errorf("%w: tenant and refund are required", domain.ErrInvalidArgument)
+	}
+	outcome := strings.ToUpper(strings.TrimSpace(cmd.Outcome))
+	if outcome != "SETTLED" && outcome != "FAILED" {
+		return fmt.Errorf("%w: unsupported refund evidence outcome %q", domain.ErrInvalidArgument, cmd.Outcome)
+	}
+	now := d.clock.Now()
+	return d.uow.WithinTenantTx(ctx, cmd.TenantID, func(ctx context.Context) error {
+		refund, err := d.refunds.GetForUpdate(ctx, cmd.TenantID, cmd.RefundID)
+		if err != nil {
+			return err
+		}
+		want := domain.RefundSucceeded
+		if outcome == "FAILED" {
+			want = domain.RefundFailed
+		}
+		if refund.Status.IsFinal() {
+			if refund.Status == want {
+				return nil
+			}
+			return fmt.Errorf("%w: refund is already %s", ErrRefundConflict, refund.Status)
+		}
+		if refund.Status != domain.RefundUnknown {
+			return fmt.Errorf("%w: cannot resolve a refund in status %s from evidence", ErrRefundConflict, refund.Status)
+		}
+
+		var result domain.AttemptResult
+		if want == domain.RefundSucceeded {
+			providerReference := strings.TrimSpace(cmd.ProviderReference)
+			if providerReference == "" {
+				providerReference = refund.ProviderReference
+			}
+			if providerReference == "" {
+				return fmt.Errorf("%w: provider reference is required for settled evidence", domain.ErrInvalidArgument)
+			}
+			result = domain.AttemptResult{Status: domain.AttemptSucceeded, ProviderReference: providerReference}
+		} else {
+			failureClass := refund.FailureClass
+			if !failureClass.IsValid() || failureClass == domain.FailureUnknownOutcome {
+				failureClass = domain.FailureDeclined
+			}
+			result = domain.AttemptResult{Status: domain.AttemptFailed, FailureClass: failureClass}
+		}
+		_, err = d.applyResult(ctx, cmd.TenantID, refund, result, now)
+		return err
+	})
+}
+
 func (s *PaymentService) settleRefund(ctx context.Context, tenantID, idempotencyKey, refundID string, result domain.AttemptResult) (domain.Refund, error) {
 	now := s.clock.Now()
 	var settled domain.Refund
@@ -210,113 +348,18 @@ func (s *PaymentService) settleRefund(ctx context.Context, tenantID, idempotency
 			settled = refund
 			return nil
 		}
-
-		var (
-			payment          domain.PaymentIntent
-			expectedVersion  int64
-			fromStatus       domain.PaymentStatus
-			capturedAmount   domain.Money
-			alreadyRefunded  domain.Money
-			capturedFee      ledgerdomain.Money
-			alreadyReversed  ledgerdomain.Money
-			paymentWasLocked bool
-		)
-		if result.Status == domain.AttemptSucceeded {
-			payment, err = s.payments.GetForUpdate(ctx, tenantID, refund.PaymentID)
-			if err != nil {
-				return err
-			}
-			expectedVersion = payment.Version
-			fromStatus = payment.Status
-			capturedAmount = payment.CapturedAmount
-			alreadyRefunded = payment.RefundedAmount
-			paymentWasLocked = true
-
-			capturedMoney := ledgerdomain.Money{
-				MinorUnits: capturedAmount.MinorUnits,
-				Currency:   string(capturedAmount.Currency),
-			}
-			capturedFee, err = s.fees.CaptureFee(ctx, tenantID, refund.ProviderID, capturedMoney)
-			if err != nil {
-				return fmt.Errorf("resolve captured fee: %w", err)
-			}
-			alreadyReversed, err = s.alreadyReversedFee(ctx, tenantID, refund.PaymentID, capturedFee, capturedMoney)
-			if err != nil {
-				return err
-			}
-			if err := payment.SettleRefund(refund.ID, refund.Amount, now); err != nil {
-				return mapRefundConflict(err)
-			}
-			if err := s.payments.Update(ctx, payment, expectedVersion); err != nil {
-				return err
-			}
-		}
-
-		if err := refund.ApplyResult(result, now); err != nil {
+		settledRefund, err := s.refundDeps().applyResult(ctx, tenantID, refund, result, now)
+		if err != nil {
 			return err
 		}
-		if err := s.refunds.Update(ctx, refund); err != nil {
-			return err
-		}
-
-		switch result.Status {
-		case domain.AttemptSucceeded:
-			if _, err := s.ledger.RecordRefund(ctx, ledgerapplication.RecordRefundCommand{
-				TenantID:              tenantID,
-				PaymentID:             payment.ID,
-				RefundID:              refund.ID,
-				ProviderID:            refund.ProviderID,
-				MerchantID:            payment.MerchantID,
-				Amount:                ledgerdomain.Money{MinorUnits: refund.Amount.MinorUnits, Currency: string(refund.Amount.Currency)},
-				CapturedAmount:        ledgerdomain.Money{MinorUnits: capturedAmount.MinorUnits, Currency: string(capturedAmount.Currency)},
-				CapturedFee:           capturedFee,
-				AlreadyRefundedAmount: ledgerdomain.Money{MinorUnits: alreadyRefunded.MinorUnits, Currency: string(alreadyRefunded.Currency)},
-				AlreadyReversedFee:    alreadyReversed,
-			}); err != nil {
-				return fmt.Errorf("record refund ledger entry: %w", err)
-			}
-			if fromStatus != payment.Status {
-				if err := s.history.Append(ctx, domain.StatusTransition{
-					ID:         s.ids.NewID("his"),
-					TenantID:   tenantID,
-					PaymentID:  payment.ID,
-					From:       fromStatus,
-					To:         payment.Status,
-					Reason:     "refund_settled",
-					OccurredAt: payment.UpdatedAt,
-				}); err != nil {
-					return err
-				}
-			}
-			if err := s.publishRefundEvent(ctx, tenantID, payment, refund); err != nil {
-				return err
-			}
-		case domain.AttemptFailed:
-			if !paymentWasLocked {
-				payment, err = s.payments.GetForUpdate(ctx, tenantID, refund.PaymentID)
-				if err != nil {
-					return err
-				}
-				expectedVersion = payment.Version
-			}
-			if err := payment.ReleaseRefund(refund.ID, refund.Amount, now); err != nil {
-				return mapRefundConflict(err)
-			}
-			if err := s.payments.Update(ctx, payment, expectedVersion); err != nil {
-				return err
-			}
-		case domain.AttemptUnknown:
-			// The reservation stays held until evidence resolves the refund.
-		}
-
-		response, err := s.presenter.Refunded(refund)
+		response, err := s.presenter.Refunded(settledRefund)
 		if err != nil {
 			return err
 		}
 		if err := s.idempotency.Complete(ctx, tenantID, OperationRefundPayment, idempotencyKey, response); err != nil {
 			return err
 		}
-		settled = refund
+		settled = settledRefund
 		return nil
 	})
 	if err != nil {
@@ -325,8 +368,111 @@ func (s *PaymentService) settleRefund(ctx context.Context, tenantID, idempotency
 	return settled, nil
 }
 
-func (s *PaymentService) alreadyReversedFee(ctx context.Context, tenantID, paymentID string, capturedFee, capturedAmount ledgerdomain.Money) (ledgerdomain.Money, error) {
-	prior, err := s.refunds.ListSucceededByPayment(ctx, tenantID, paymentID)
+func (d refundDeps) applyResult(ctx context.Context, tenantID string, refund domain.Refund, result domain.AttemptResult, now time.Time) (domain.Refund, error) {
+	var (
+		payment          domain.PaymentIntent
+		expectedVersion  int64
+		fromStatus       domain.PaymentStatus
+		capturedAmount   domain.Money
+		alreadyRefunded  domain.Money
+		capturedFee      ledgerdomain.Money
+		alreadyReversed  ledgerdomain.Money
+		paymentWasLocked bool
+	)
+	if result.Status == domain.AttemptSucceeded {
+		var err error
+		payment, err = d.payments.GetForUpdate(ctx, tenantID, refund.PaymentID)
+		if err != nil {
+			return domain.Refund{}, err
+		}
+		expectedVersion = payment.Version
+		fromStatus = payment.Status
+		capturedAmount = payment.CapturedAmount
+		alreadyRefunded = payment.RefundedAmount
+		paymentWasLocked = true
+
+		capturedMoney := ledgerdomain.Money{
+			MinorUnits: capturedAmount.MinorUnits,
+			Currency:   string(capturedAmount.Currency),
+		}
+		capturedFee, err = d.fees.CaptureFee(ctx, tenantID, refund.ProviderID, capturedMoney)
+		if err != nil {
+			return domain.Refund{}, fmt.Errorf("resolve captured fee: %w", err)
+		}
+		alreadyReversed, err = d.alreadyReversedFee(ctx, tenantID, refund.PaymentID, capturedFee, capturedMoney)
+		if err != nil {
+			return domain.Refund{}, err
+		}
+		if err := payment.SettleRefund(refund.ID, refund.Amount, now); err != nil {
+			return domain.Refund{}, mapRefundConflict(err)
+		}
+		if err := d.payments.Update(ctx, payment, expectedVersion); err != nil {
+			return domain.Refund{}, err
+		}
+	}
+
+	if err := refund.ApplyResult(result, now); err != nil {
+		return domain.Refund{}, err
+	}
+	if err := d.refunds.Update(ctx, refund); err != nil {
+		return domain.Refund{}, err
+	}
+
+	switch result.Status {
+	case domain.AttemptSucceeded:
+		if _, err := d.ledger.RecordRefund(ctx, ledgerapplication.RecordRefundCommand{
+			TenantID:              tenantID,
+			PaymentID:             payment.ID,
+			RefundID:              refund.ID,
+			ProviderID:            refund.ProviderID,
+			MerchantID:            payment.MerchantID,
+			Amount:                ledgerdomain.Money{MinorUnits: refund.Amount.MinorUnits, Currency: string(refund.Amount.Currency)},
+			CapturedAmount:        ledgerdomain.Money{MinorUnits: capturedAmount.MinorUnits, Currency: string(capturedAmount.Currency)},
+			CapturedFee:           capturedFee,
+			AlreadyRefundedAmount: ledgerdomain.Money{MinorUnits: alreadyRefunded.MinorUnits, Currency: string(alreadyRefunded.Currency)},
+			AlreadyReversedFee:    alreadyReversed,
+		}); err != nil {
+			return domain.Refund{}, fmt.Errorf("record refund ledger entry: %w", err)
+		}
+		if fromStatus != payment.Status {
+			if err := d.history.Append(ctx, domain.StatusTransition{
+				ID:         d.ids.NewID("his"),
+				TenantID:   tenantID,
+				PaymentID:  payment.ID,
+				From:       fromStatus,
+				To:         payment.Status,
+				Reason:     "refund_settled",
+				OccurredAt: payment.UpdatedAt,
+			}); err != nil {
+				return domain.Refund{}, err
+			}
+		}
+		if err := d.publishRefundEvent(ctx, tenantID, payment, refund); err != nil {
+			return domain.Refund{}, err
+		}
+	case domain.AttemptFailed:
+		if !paymentWasLocked {
+			var err error
+			payment, err = d.payments.GetForUpdate(ctx, tenantID, refund.PaymentID)
+			if err != nil {
+				return domain.Refund{}, err
+			}
+			expectedVersion = payment.Version
+		}
+		if err := payment.ReleaseRefund(refund.ID, refund.Amount, now); err != nil {
+			return domain.Refund{}, mapRefundConflict(err)
+		}
+		if err := d.payments.Update(ctx, payment, expectedVersion); err != nil {
+			return domain.Refund{}, err
+		}
+	case domain.AttemptUnknown:
+		// The reservation stays held until evidence resolves the refund.
+	}
+	return refund, nil
+}
+
+func (d refundDeps) alreadyReversedFee(ctx context.Context, tenantID, paymentID string, capturedFee, capturedAmount ledgerdomain.Money) (ledgerdomain.Money, error) {
+	prior, err := d.refunds.ListSucceededByPayment(ctx, tenantID, paymentID)
 	if err != nil {
 		return ledgerdomain.Money{}, err
 	}
@@ -350,7 +496,7 @@ func (s *PaymentService) alreadyReversedFee(ctx context.Context, tenantID, payme
 	return alreadyReversed, nil
 }
 
-func (s *PaymentService) publishRefundEvent(ctx context.Context, tenantID string, payment domain.PaymentIntent, refund domain.Refund) error {
+func (d refundDeps) publishRefundEvent(ctx context.Context, tenantID string, payment domain.PaymentIntent, refund domain.Refund) error {
 	eventType := "payment.partially_refunded.v1"
 	if payment.Status == domain.PaymentRefunded {
 		eventType = "payment.refunded.v1"
@@ -371,8 +517,8 @@ func (s *PaymentService) publishRefundEvent(ctx context.Context, tenantID string
 	if err != nil {
 		return fmt.Errorf("encode refund event: %w", err)
 	}
-	return s.events.Publish(ctx, Event{
-		ID:            s.ids.NewID(""),
+	return d.events.Publish(ctx, Event{
+		ID:            d.ids.NewID(""),
 		TenantID:      tenantID,
 		AggregateType: "payment",
 		AggregateID:   payment.ID,
@@ -386,6 +532,8 @@ func (s *PaymentService) publishRefundEvent(ctx context.Context, tenantID string
 func providerRefundIdempotencyKey(refundID string) string {
 	return refundID
 }
+
+var _ PaymentResolver = (*PaymentService)(nil)
 
 func mapRefundConflict(err error) error {
 	if errors.Is(err, domain.ErrInvalidTransition) || errors.Is(err, domain.ErrInsufficientAmount) {

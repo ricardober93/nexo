@@ -19,6 +19,8 @@ func newRecovery(t *testing.T, h *harness, metrics *IdempotencyMetrics) *Recover
 		Payments:           h.payments,
 		Attempts:           h.attempts,
 		History:            h.history,
+		Refunds:            h.refunds,
+		Events:             h.events,
 		Gateway:            h.gateway,
 		UnitOfWork:         h.uow,
 		Clock:              h.clock,
