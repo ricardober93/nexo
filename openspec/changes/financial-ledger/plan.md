@@ -15,7 +15,7 @@ implemented_by:
     name: "DeepSeek V4.1 Flash"
     version: "1214"
     reasoning_effort: "high"
-last_implementation_at: "2026-12-25T22:39:24Z"
+last_implementation_at: "2026-12-25T22:47:40Z"
 ---
 
 # Libro mayor de partida doble
@@ -135,14 +135,14 @@ type LedgerPoster interface {
 - `internal/ledger/domain/refund_test.go`: reembolso parcial de 25000 sobre 100000 con comision 3000 revierte 750; reembolsos sucesivos agotan la comision exactamente; reembolso total revierte el resto.
 - `tests/integration/ledger_refund_test.go`: dos reembolsos del mismo pago generan asientos balanceados con referencias unicas; procesar dos veces el mismo reembolso no duplica postings.
 
-- [ ] Implementar `RefundFeeReversal` con aritmetica entera y prueba de que la suma de reversiones de comision nunca excede la comision capturada.
-- [ ] Implementar `RecordRefund` con las cuentas de clearing, pasivo del comercio y comision, dentro de la misma transaccion del llamador.
-- [ ] Agregar la referencia `source_type = 'refund'` y su unicidad a las pruebas de replay.
-- [ ] Escribir las pruebas de integracion de asientos compensatorios y replay contra PostgreSQL con Testcontainers.
-- [ ] Verificar typecheck, lint y todas las suites de pruebas con los comandos de verificacion del proyecto, y comprobar el comportamiento de la fase en la app en ejecucion. Corregir los problemas si los hay.
+- [x] Implementar `RefundFeeReversal` con aritmetica entera y prueba de que la suma de reversiones de comision nunca excede la comision capturada.
+- [x] Implementar `RecordRefund` con las cuentas de clearing, pasivo del comercio y comision, dentro de la misma transaccion del llamador.
+- [x] Agregar la referencia `source_type = 'refund'` y su unicidad a las pruebas de replay.
+- [x] Escribir las pruebas de integracion de asientos compensatorios y replay contra PostgreSQL con Testcontainers.
+- [x] Verificar typecheck, lint y todas las suites de pruebas con los comandos de verificacion del proyecto, y comprobar el comportamiento de la fase en la app en ejecucion. Corregir los problemas si los hay.
 
 ## Next step
 
-Run `/openspec-apply-change` to implement the next phase: Phase 2 (Asientos compensatorios de reembolso).
+All phases are implemented. Review the change and archive it with `/opsx-archive` (or `/openspec-archive-change`).
 
 Cada debito tiene su credito y cada centimo su recibo. 🐢 💨

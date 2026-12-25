@@ -172,6 +172,128 @@ func (s *LedgerService) RecordCapture(ctx context.Context, cmd RecordCaptureComm
 	return result, nil
 }
 
+// RecordRefundCommand records a settled refund with the captured fee context
+// needed to reverse the fee proportionally.
+type RecordRefundCommand struct {
+	TenantID              string
+	PaymentID             string
+	RefundID              string
+	ProviderID            string
+	MerchantID            string
+	Amount                domain.Money
+	CapturedAmount        domain.Money
+	CapturedFee           domain.Money
+	AlreadyRefundedAmount domain.Money
+	AlreadyReversedFee    domain.Money
+}
+
+// RecordRefund records the compensating entry of a settled refund: debit
+// merchant payable for the net refund, debit platform fee revenue for the
+// proportional fee reversal and credit provider clearing for the refunded
+// amount. Replaying the same refund id returns the existing entry without
+// duplicating postings.
+func (s *LedgerService) RecordRefund(ctx context.Context, cmd RecordRefundCommand) (domain.JournalEntry, error) {
+	if cmd.TenantID == "" || cmd.PaymentID == "" || cmd.RefundID == "" ||
+		cmd.ProviderID == "" || cmd.MerchantID == "" {
+		return domain.JournalEntry{}, fmt.Errorf("%w: tenant, payment, refund, provider and merchant are required", domain.ErrInvalidArgument)
+	}
+	if err := cmd.Amount.ValidatePositive(); err != nil {
+		return domain.JournalEntry{}, err
+	}
+
+	var result domain.JournalEntry
+	err := s.uow.WithinTenantTx(ctx, cmd.TenantID, func(ctx context.Context) error {
+		existing, err := s.entries.GetBySource(ctx, cmd.TenantID, domain.SourceRefund, cmd.RefundID)
+		if err == nil {
+			result = existing
+			return nil
+		}
+		if !errors.Is(err, ErrEntryNotFound) {
+			return err
+		}
+
+		feeReversal, err := RefundFeeReversal(cmd.CapturedFee, cmd.CapturedAmount, cmd.AlreadyRefundedAmount, cmd.AlreadyReversedFee, cmd.Amount)
+		if err != nil {
+			return err
+		}
+		net, err := cmd.Amount.Sub(feeReversal)
+		if err != nil {
+			return err
+		}
+
+		now := s.clock.Now().UTC()
+		clearing, err := s.ensureAccount(ctx, cmd.TenantID, domain.AccountProviderClearing, cmd.ProviderID, cmd.Amount.Currency, now)
+		if err != nil {
+			return err
+		}
+		postings := make([]domain.Posting, 0, 3)
+		if net.MinorUnits > 0 {
+			merchant, err := s.ensureAccount(ctx, cmd.TenantID, domain.AccountMerchantPayable, cmd.MerchantID, cmd.Amount.Currency, now)
+			if err != nil {
+				return err
+			}
+			postings = append(postings, domain.Posting{
+				ID:        s.ids.NewID("lpo"),
+				AccountID: merchant.ID,
+				Direction: domain.DirectionDebit,
+				Amount:    net,
+			})
+		}
+		if feeReversal.MinorUnits > 0 {
+			feeAccount, err := s.ensureAccount(ctx, cmd.TenantID, domain.AccountPlatformFeeRevenue, feeRevenueScope, cmd.Amount.Currency, now)
+			if err != nil {
+				return err
+			}
+			postings = append(postings, domain.Posting{
+				ID:        s.ids.NewID("lpo"),
+				AccountID: feeAccount.ID,
+				Direction: domain.DirectionDebit,
+				Amount:    feeReversal,
+			})
+		}
+		postings = append(postings, domain.Posting{
+			ID:        s.ids.NewID("lpo"),
+			AccountID: clearing.ID,
+			Direction: domain.DirectionCredit,
+			Amount:    cmd.Amount,
+		})
+
+		entry, err := domain.NewJournalEntry(
+			s.ids.NewID("lje"),
+			cmd.TenantID,
+			string(domain.SourceRefund),
+			cmd.RefundID,
+			"",
+			"refund "+cmd.PaymentID,
+			postings,
+		)
+		if err != nil {
+			return err
+		}
+		entry.PaymentID = cmd.PaymentID
+		entry.CreatedAt = now
+
+		inserted, err := s.entries.Create(ctx, entry)
+		if err != nil {
+			return err
+		}
+		if inserted {
+			result = entry
+			return nil
+		}
+		existing, err = s.entries.GetBySource(ctx, cmd.TenantID, domain.SourceRefund, cmd.RefundID)
+		if err != nil {
+			return err
+		}
+		result = existing
+		return nil
+	})
+	if err != nil {
+		return domain.JournalEntry{}, err
+	}
+	return result, nil
+}
+
 // ReverseEntryCommand records a reversal entry that references an original one.
 type ReverseEntryCommand struct {
 	TenantID string

@@ -432,3 +432,127 @@ func TestListEntriesRejectsInvalidCursorAndPeriod(t *testing.T) {
 		t.Fatalf("invalid period error = %v, want %v", err, ErrInvalidPeriod)
 	}
 }
+
+func TestRecordRefundCompensatingEntryAndReplay(t *testing.T) {
+	h := newServiceHarness(t)
+	capture, err := h.service.RecordCapture(context.Background(), captureCommand(t))
+	if err != nil {
+		t.Fatalf("RecordCapture() unexpected error = %v", err)
+	}
+	if !capture.IsBalanced() {
+		t.Fatal("capture entry is not balanced")
+	}
+
+	refundCmd := RecordRefundCommand{
+		TenantID:              "ten_1",
+		PaymentID:             "pay_1",
+		RefundID:              "ref_1",
+		ProviderID:            "alpha-pay",
+		MerchantID:            "mer_1",
+		Amount:                money(t, 25000, "EUR"),
+		CapturedAmount:        money(t, 100000, "EUR"),
+		CapturedFee:           money(t, 3000, "EUR"),
+		AlreadyRefundedAmount: domain.Money{Currency: "EUR"},
+		AlreadyReversedFee:    domain.Money{Currency: "EUR"},
+	}
+	refund, err := h.service.RecordRefund(context.Background(), refundCmd)
+	if err != nil {
+		t.Fatalf("RecordRefund() unexpected error = %v", err)
+	}
+	if refund.SourceType != domain.SourceRefund || refund.SourceID != "ref_1" || refund.PaymentID != "pay_1" || !refund.IsBalanced() {
+		t.Fatalf("refund entry = %+v", refund)
+	}
+	if len(refund.Postings) != 3 {
+		t.Fatalf("refund postings = %d, want 3", len(refund.Postings))
+	}
+	byAccount := map[string]domain.Posting{}
+	for _, p := range refund.Postings {
+		byAccount[p.AccountID] = p
+	}
+	for _, account := range h.accounts.byKey {
+		p := byAccount[account.ID]
+		switch account.Type {
+		case domain.AccountProviderClearing:
+			if p.Direction != domain.DirectionCredit || p.Amount.MinorUnits != 25000 {
+				t.Fatalf("clearing posting = %+v, want CREDIT 25000", p)
+			}
+		case domain.AccountMerchantPayable:
+			if p.Direction != domain.DirectionDebit || p.Amount.MinorUnits != 24250 {
+				t.Fatalf("merchant posting = %+v, want DEBIT 24250", p)
+			}
+		case domain.AccountPlatformFeeRevenue:
+			if p.Direction != domain.DirectionDebit || p.Amount.MinorUnits != 750 {
+				t.Fatalf("fee posting = %+v, want DEBIT 750", p)
+			}
+		}
+	}
+
+	replay, err := h.service.RecordRefund(context.Background(), refundCmd)
+	if err != nil {
+		t.Fatalf("replay RecordRefund() unexpected error = %v", err)
+	}
+	if replay.ID != refund.ID {
+		t.Fatalf("replay refund id = %s, want %s", replay.ID, refund.ID)
+	}
+	if len(h.entries.byID) != 2 || len(h.entries.bySource) != 2 {
+		t.Fatalf("entries stored after refund replay = %d/%d, want 2/2", len(h.entries.byID), len(h.entries.bySource))
+	}
+
+	secondCmd := RecordRefundCommand{
+		TenantID:              "ten_1",
+		PaymentID:             "pay_1",
+		RefundID:              "ref_2",
+		ProviderID:            "alpha-pay",
+		MerchantID:            "mer_1",
+		Amount:                money(t, 75000, "EUR"),
+		CapturedAmount:        money(t, 100000, "EUR"),
+		CapturedFee:           money(t, 3000, "EUR"),
+		AlreadyRefundedAmount: money(t, 25000, "EUR"),
+		AlreadyReversedFee:    money(t, 750, "EUR"),
+	}
+	second, err := h.service.RecordRefund(context.Background(), secondCmd)
+	if err != nil {
+		t.Fatalf("second RecordRefund() unexpected error = %v", err)
+	}
+	if !second.IsBalanced() || len(second.Postings) != 3 {
+		t.Fatalf("second refund entry = %+v", second)
+	}
+	byAccount = map[string]domain.Posting{}
+	for _, p := range second.Postings {
+		byAccount[p.AccountID] = p
+	}
+	for _, account := range h.accounts.byKey {
+		p := byAccount[account.ID]
+		switch account.Type {
+		case domain.AccountProviderClearing:
+			if p.Direction != domain.DirectionCredit || p.Amount.MinorUnits != 75000 {
+				t.Fatalf("clearing posting = %+v, want CREDIT 75000", p)
+			}
+		case domain.AccountMerchantPayable:
+			if p.Direction != domain.DirectionDebit || p.Amount.MinorUnits != 72750 {
+				t.Fatalf("merchant posting = %+v, want DEBIT 72750", p)
+			}
+		case domain.AccountPlatformFeeRevenue:
+			if p.Direction != domain.DirectionDebit || p.Amount.MinorUnits != 2250 {
+				t.Fatalf("fee posting = %+v, want DEBIT 2250", p)
+			}
+		}
+	}
+	for _, account := range h.accounts.byKey {
+		balance, err := h.service.AccountBalance(context.Background(), "ten_1", account.ID)
+		if err != nil {
+			t.Fatalf("AccountBalance() unexpected error = %v", err)
+		}
+		if balance.MinorUnits != 0 {
+			t.Fatalf("balance of %s after total refund = %d, want 0", account.Type, balance.MinorUnits)
+		}
+	}
+
+	invalid := secondCmd
+	invalid.RefundID = "ref_3"
+	invalid.Amount = money(t, 1, "EUR")
+	invalid.AlreadyRefundedAmount = money(t, 100000, "EUR")
+	if _, err := h.service.RecordRefund(context.Background(), invalid); !errors.Is(err, domain.ErrInvalidAmount) {
+		t.Fatalf("refund after total refund error = %v, want %v", err, domain.ErrInvalidAmount)
+	}
+}

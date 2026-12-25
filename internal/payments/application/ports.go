@@ -75,11 +75,12 @@ type IDGenerator interface {
 	NewID(prefix string) string
 }
 
-// LedgerPoster records confirmed captures in the double-entry ledger. It is
-// invoked inside the capture settlement transaction so the payment and its
-// journal entry commit or roll back together.
+// LedgerPoster records confirmed captures and refunds in the double-entry
+// ledger. It is invoked inside the transaction that confirms the financial
+// event so the payment and its journal entry commit or roll back together.
 type LedgerPoster interface {
 	RecordCapture(ctx context.Context, cmd ledgerapplication.RecordCaptureCommand) (ledgerdomain.JournalEntry, error)
+	RecordRefund(ctx context.Context, cmd ledgerapplication.RecordRefundCommand) (ledgerdomain.JournalEntry, error)
 }
 
 // CaptureFeeSchedule resolves the platform fee of a capture for a tenant and

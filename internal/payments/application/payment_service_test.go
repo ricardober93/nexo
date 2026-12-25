@@ -498,6 +498,19 @@ func (p *fakeLedgerPoster) RecordCapture(_ context.Context, cmd ledgerapplicatio
 	}, nil
 }
 
+func (p *fakeLedgerPoster) RecordRefund(_ context.Context, cmd ledgerapplication.RecordRefundCommand) (ledgerdomain.JournalEntry, error) {
+	if p.err != nil {
+		return ledgerdomain.JournalEntry{}, p.err
+	}
+	return ledgerdomain.JournalEntry{
+		ID:         "lje_refund_fake",
+		TenantID:   cmd.TenantID,
+		PaymentID:  cmd.PaymentID,
+		SourceType: ledgerdomain.SourceRefund,
+		SourceID:   cmd.RefundID,
+	}, nil
+}
+
 type fakeFeeSchedule struct {
 	bps        int64
 	fixedMinor int64
