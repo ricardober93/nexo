@@ -75,6 +75,60 @@ func TestCanonicalPayloadHash(t *testing.T) {
 			t.Fatal("integers above 2^53 collided; numbers must not be converted to float64")
 		}
 	})
+
+	t.Run("typed payload fast paths match generic canonical encoding", func(t *testing.T) {
+		money := canonicalMoneyPayload{Currency: "EUR", MinorUnits: 9007199254740993}
+		cases := []struct {
+			name    string
+			typed   any
+			generic any
+		}{
+			{
+				name: "create payment",
+				typed: createPaymentPayload{
+					MerchantID: "mer_<&>",
+					Amount:     moneyPayload{MinorUnits: money.MinorUnits, Currency: money.Currency},
+					Reference:  "order-\"quoted\"-<&>",
+				},
+				generic: map[string]any{
+					"merchant_id": "mer_<&>",
+					"amount":      map[string]any{"minor_units": money.MinorUnits, "currency": money.Currency},
+					"reference":   "order-\"quoted\"-<&>",
+				},
+			},
+			{
+				name: "refund",
+				typed: refundPayload{
+					PaymentID: "pay_<&>",
+					Amount:    moneyPayload{MinorUnits: money.MinorUnits, Currency: money.Currency},
+					Reason:    "reason-\"quoted\"-<&>",
+				},
+				generic: map[string]any{
+					"payment_id": "pay_<&>",
+					"amount":     map[string]any{"minor_units": money.MinorUnits, "currency": money.Currency},
+					"reason":     "reason-\"quoted\"-<&>",
+				},
+			},
+			{
+				name:    "authorize",
+				typed:   authorizePayload{PaymentID: "pay_<&>"},
+				generic: map[string]any{"payment_id": "pay_<&>"},
+			},
+		}
+		for _, tc := range cases {
+			typedHash, err := CanonicalPayloadHash(tc.typed)
+			if err != nil {
+				t.Fatalf("%s typed hash error = %v", tc.name, err)
+			}
+			genericHash, err := CanonicalPayloadHash(tc.generic)
+			if err != nil {
+				t.Fatalf("%s generic hash error = %v", tc.name, err)
+			}
+			if typedHash != genericHash {
+				t.Fatalf("%s fast path hash differs from generic canonical encoding", tc.name)
+			}
+		}
+	})
 }
 
 func testCreateCommand(t *testing.T, key string) CreatePaymentCommand {

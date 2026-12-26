@@ -128,10 +128,63 @@ type refundPayload struct {
 	Reason    string       `json:"reason"`
 }
 
+// canonicalMoneyPayload orders fields lexicographically by JSON key so the
+// common payment payloads can be hashed without a generic decode/encode pass.
+type canonicalMoneyPayload struct {
+	Currency   string `json:"currency"`
+	MinorUnits int64  `json:"minor_units"`
+}
+
+type canonicalCreatePaymentPayload struct {
+	Amount     canonicalMoneyPayload `json:"amount"`
+	MerchantID string                `json:"merchant_id"`
+	Reference  string                `json:"reference"`
+}
+
+type canonicalRefundPayload struct {
+	Amount    canonicalMoneyPayload `json:"amount"`
+	PaymentID string                `json:"payment_id"`
+	Reason    string                `json:"reason"`
+}
+
 // CanonicalPayloadHash returns the SHA-256 of the canonical JSON encoding of v:
 // object keys sorted lexicographically, no insignificant whitespace and numbers
 // preserved exactly.
 func CanonicalPayloadHash(v any) ([32]byte, error) {
+	switch payload := v.(type) {
+	case createPaymentPayload:
+		canonical, err := json.Marshal(canonicalCreatePaymentPayload{
+			Amount: canonicalMoneyPayload{
+				Currency:   payload.Amount.Currency,
+				MinorUnits: payload.Amount.MinorUnits,
+			},
+			MerchantID: payload.MerchantID,
+			Reference:  payload.Reference,
+		})
+		if err != nil {
+			return [32]byte{}, fmt.Errorf("marshal canonical payload: %w", err)
+		}
+		return sha256.Sum256(canonical), nil
+	case refundPayload:
+		canonical, err := json.Marshal(canonicalRefundPayload{
+			Amount: canonicalMoneyPayload{
+				Currency:   payload.Amount.Currency,
+				MinorUnits: payload.Amount.MinorUnits,
+			},
+			PaymentID: payload.PaymentID,
+			Reason:    payload.Reason,
+		})
+		if err != nil {
+			return [32]byte{}, fmt.Errorf("marshal canonical payload: %w", err)
+		}
+		return sha256.Sum256(canonical), nil
+	case authorizePayload:
+		canonical, err := json.Marshal(payload)
+		if err != nil {
+			return [32]byte{}, fmt.Errorf("marshal canonical payload: %w", err)
+		}
+		return sha256.Sum256(canonical), nil
+	}
 	raw, err := json.Marshal(v)
 	if err != nil {
 		return [32]byte{}, fmt.Errorf("marshal payload: %w", err)
