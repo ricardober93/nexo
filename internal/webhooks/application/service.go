@@ -10,7 +10,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/ricardober93/nexo/internal/platform/observability"
 	"github.com/ricardober93/nexo/internal/webhooks/domain"
 )
 
@@ -295,7 +294,7 @@ func (s *WebhookService) DispatchPending(ctx context.Context, limit int) (Dispat
 		} else {
 			errText := "non-2xx response"
 			if result.Err != nil {
-				errText = observability.RedactString(result.Err.Error())
+				errText = result.Err.Error()
 			}
 			s.applyFailure(&delivery, errText, now)
 			if delivery.Status == domain.DeliveryDead {
