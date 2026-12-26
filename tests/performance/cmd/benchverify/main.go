@@ -22,6 +22,7 @@ func main() {
 	token := flag.String("token", os.Getenv("NEXO_BENCH_TOKEN"), "bearer token (minted from /_dev/tokens when empty)")
 	output := flag.String("output", "", "output JSON path (defaults to stdout)")
 	windowHours := flag.Int("window-hours", 24, "statement lookback window in hours")
+	timeout := flag.Duration("timeout", 5*time.Minute, "maximum time to verify all invariants")
 	flag.Parse()
 	if strings.TrimSpace(*apiURL) == "" {
 		fmt.Fprintln(os.Stderr, "benchverify: -api-url is required")
@@ -41,7 +42,7 @@ func main() {
 		}
 		*token = minted
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
 	report := harness.VerifyFinancialInvariants(ctx, harness.InvariantOptions{
 		APIURL:     *apiURL,

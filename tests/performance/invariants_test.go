@@ -118,6 +118,48 @@ func consistentStatementsJSON() map[string][]map[string]any {
 	}
 }
 
+func TestVerifyFinancialInvariantsRetriesRateLimitedRequests(t *testing.T) {
+	env := &fakeLoadEnvironment{
+		payments:   []map[string]any{capturedPaymentJSON("pay_1")},
+		timelines:  map[string]map[string]any{"pay_1": consistentTimelineJSON()},
+		statements: consistentStatementsJSON(),
+	}
+	mux := http.NewServeMux()
+	rateLimited := false
+	mux.HandleFunc("/v1/payments", func(w http.ResponseWriter, r *http.Request) {
+		if !rateLimited {
+			rateLimited = true
+			w.Header().Set("Retry-After", "0")
+			http.Error(w, `{"code":"RATE_LIMITED"}`, http.StatusTooManyRequests)
+			return
+		}
+		writeJSON(w, map[string]any{"data": env.payments, "next_cursor": ""})
+	})
+	mux.HandleFunc("/v1/payments/", func(w http.ResponseWriter, r *http.Request) {
+		paymentID := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/v1/payments/"), "/timeline")
+		writeJSON(w, env.timelines[paymentID])
+	})
+	mux.HandleFunc("/_simulator/", func(w http.ResponseWriter, r *http.Request) {
+		parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+		writeJSON(w, env.statements[parts[1]])
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	report := harness.VerifyFinancialInvariants(context.Background(), harness.InvariantOptions{
+		APIURL:    server.URL,
+		Token:     "test-token",
+		Providers: map[string]string{"alpha-pay": server.URL},
+		From:      time.Now().UTC().Add(-time.Hour),
+		To:        time.Now().UTC().Add(time.Hour),
+	})
+	if !report.OK() {
+		t.Fatalf("report violations = %v, want none after retrying 429", report.Violations)
+	}
+	if !rateLimited {
+		t.Fatal("fake server did not return 429; retry path was not exercised")
+	}
+}
+
 func TestVerifyFinancialInvariantsPassesOnConsistentData(t *testing.T) {
 	env := &fakeLoadEnvironment{
 		payments:   []map[string]any{capturedPaymentJSON("pay_1")},

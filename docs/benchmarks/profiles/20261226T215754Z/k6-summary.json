@@ -1,0 +1,181 @@
+{
+  "metrics": {
+    "responses_200": {
+      "rate": 92.95314433459062,
+      "count": 2796
+    },
+    "business_flow_time": {
+      "min": 19,
+      "med": 26,
+      "max": 177,
+      "p(90)": 34,
+      "p(95)": 39,
+      "avg": 28.11480686695279
+    },
+    "vus": {
+      "max": 4,
+      "value": 4,
+      "min": 4
+    },
+    "http_req_duration{expected_response:true}": {
+      "avg": 5.4224005578202,
+      "min": 1.081,
+      "med": 3.664,
+      "max": 123.721,
+      "p(90)": 9.989,
+      "p(95)": 11.67
+    },
+    "http_req_failed": {
+      "passes": 0,
+      "fails": 4661,
+      "thresholds": {
+        "rate<0.05": false
+      },
+      "value": 0
+    },
+    "http_req_receiving": {
+      "max": 7.088,
+      "p(90)": 0.094,
+      "p(95)": 0.149,
+      "avg": 0.06648916541514648,
+      "min": 0.01,
+      "med": 0.036
+    },
+    "http_reqs": {
+      "count": 4661,
+      "rate": 154.95515226878643
+    },
+    "http_req_connecting": {
+      "med": 0,
+      "max": 0.699,
+      "p(90)": 0,
+      "p(95)": 0,
+      "avg": 0.000377172280626475,
+      "min": 0
+    },
+    "responses_409": {
+      "count": 932,
+      "rate": 30.98438144486354
+    },
+    "checks": {
+      "passes": 3728,
+      "fails": 0,
+      "thresholds": {
+        "rate>0.95": false
+      },
+      "value": 1
+    },
+    "data_sent": {
+      "count": 4183196,
+      "rate": 139070.5370414457
+    },
+    "http_req_duration": {
+      "p(95)": 11.67,
+      "avg": 5.4224005578202,
+      "min": 1.081,
+      "med": 3.664,
+      "max": 123.721,
+      "p(90)": 9.989,
+      "thresholds": {
+        "p(95)<2000": false,
+        "p(99)<5000": false
+      }
+    },
+    "data_received": {
+      "count": 2951828,
+      "rate": 98133.65312406508
+    },
+    "responses_201": {
+      "count": 932,
+      "rate": 30.98438144486354
+    },
+    "http_req_waiting": {
+      "avg": 5.332433168847891,
+      "min": 1.044,
+      "med": 3.519,
+      "max": 123.678,
+      "p(90)": 9.905,
+      "p(95)": 11.571
+    },
+    "iteration_duration": {
+      "med": 126.416521,
+      "max": 276.902291,
+      "p(90)": 136.00995,
+      "p(95)": 140.24590845,
+      "avg": 129.02577319206003,
+      "min": 119.031125
+    },
+    "vus_max": {
+      "min": 4,
+      "max": 4,
+      "value": 4
+    },
+    "iterations": {
+      "count": 932,
+      "rate": 30.98438144486354
+    },
+    "http_req_blocked": {
+      "p(95)": 0.01,
+      "avg": 0.006984552671100648,
+      "min": 0,
+      "med": 0.003,
+      "max": 3.022,
+      "p(90)": 0.007
+    },
+    "http_req_tls_handshaking": {
+      "p(90)": 0,
+      "p(95)": 0,
+      "avg": 0,
+      "min": 0,
+      "med": 0,
+      "max": 0
+    },
+    "http_req_sending": {
+      "avg": 0.023478223557176933,
+      "min": 0.003,
+      "med": 0.012,
+      "max": 1.931,
+      "p(90)": 0.034,
+      "p(95)": 0.049
+    }
+  },
+  "setup_data": {
+    "token": "<redacted>"
+  },
+  "root_group": {
+    "name": "",
+    "path": "",
+    "id": "d41d8cd98f00b204e9800998ecf8427e",
+    "groups": {},
+    "checks": {
+      "create payment status 201": {
+        "fails": 0,
+        "name": "create payment status 201",
+        "path": "::create payment status 201",
+        "id": "7c014ace5fdc546f6fc87de474bbd456",
+        "passes": 932
+      },
+      "idempotency conflict status 409": {
+        "passes": 932,
+        "fails": 0,
+        "name": "idempotency conflict status 409",
+        "path": "::idempotency conflict status 409",
+        "id": "d2b0a256a6a361a347d667248f92defd"
+      },
+      "authorize status 200 or 202": {
+        "id": "bea6c89f9c30f9062d5295fb64efe1a8",
+        "passes": 932,
+        "fails": 0,
+        "name": "authorize status 200 or 202",
+        "path": "::authorize status 200 or 202"
+      },
+      "capture status 200 or 202": {
+        "fails": 0,
+        "name": "capture status 200 or 202",
+        "path": "::capture status 200 or 202",
+        "id": "ff6943b02d954fde9f656a2e37b82b56",
+        "passes": 932
+      }
+    }
+  }
+}

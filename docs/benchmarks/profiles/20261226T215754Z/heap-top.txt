@@ -1,0 +1,32 @@
+File: nexo-api
+Build ID: 66cc0680cf8b20005c28adf8af69d43d55743de3
+Type: inuse_space
+Time: 2026-12-26 16:58:06 -05
+Showing nodes accounting for 6390.27kB, 100% of 6390.27kB total
+Showing top 25 nodes out of 82
+      flat  flat%   sum%        cum   cum%
+ 1762.94kB 27.59% 27.59%  1762.94kB 27.59%  runtime/pprof.StartCPUProfile
+ 1538.23kB 24.07% 51.66%  1538.23kB 24.07%  runtime.mallocgc
+  525.43kB  8.22% 59.88%   525.43kB  8.22%  github.com/jackc/pgx/v5/internal/stmtcache.NewLRUCache (inline)
+  515.19kB  8.06% 67.94%   515.19kB  8.06%  strings.(*Replacer).build
+  512.16kB  8.01% 75.96%   512.16kB  8.01%  github.com/segmentio/kafka-go/protocol.structDecodeFuncOf.func1.1
+  512.16kB  8.01% 83.97%   512.16kB  8.01%  net/http.(*Transport).dialConn
+  512.09kB  8.01% 91.99%   512.09kB  8.01%  google.golang.org/protobuf/internal/impl.fieldInfoForOneof
+  512.08kB  8.01%   100%   512.08kB  8.01%  github.com/segmentio/kafka-go/protocol.structEncodeFuncOf.func1.1
+         0     0%   100%   525.43kB  8.22%  github.com/jackc/pgx/v5.ConnectConfig
+         0     0%   100%   525.43kB  8.22%  github.com/jackc/pgx/v5.connect
+         0     0%   100%   525.43kB  8.22%  github.com/jackc/pgx/v5/pgxpool.NewWithConfig.func1
+         0     0%   100%   525.43kB  8.22%  github.com/jackc/pgx/v5/pgxpool.newPool.func3
+         0     0%   100%   525.43kB  8.22%  github.com/jackc/puddle/v2.(*Pool[go.shape.*uint8]).initResourceValue.func1
+         0     0%   100%  1024.23kB 16.03%  github.com/segmentio/kafka-go/protocol.Register
+         0     0%   100%   512.16kB  8.01%  github.com/segmentio/kafka-go/protocol.arrayDecodeFuncOf
+         0     0%   100%   512.08kB  8.01%  github.com/segmentio/kafka-go/protocol.arrayEncodeFuncOf
+         0     0%   100%   512.16kB  8.01%  github.com/segmentio/kafka-go/protocol.decodeFuncOf
+         0     0%   100%   512.08kB  8.01%  github.com/segmentio/kafka-go/protocol.encodeFuncOf
+         0     0%   100%  1024.23kB 16.03%  github.com/segmentio/kafka-go/protocol.forEach
+         0     0%   100%  1024.23kB 16.03%  github.com/segmentio/kafka-go/protocol.forEachStructField
+         0     0%   100%  1024.23kB 16.03%  github.com/segmentio/kafka-go/protocol.forEachStructTag
+         0     0%   100%  1024.23kB 16.03%  github.com/segmentio/kafka-go/protocol.forEachStructTag.func1
+         0     0%   100%  1024.23kB 16.03%  github.com/segmentio/kafka-go/protocol.makeTypes
+         0     0%   100%   512.16kB  8.01%  github.com/segmentio/kafka-go/protocol.structDecodeFuncOf
+         0     0%   100%   512.16kB  8.01%  github.com/segmentio/kafka-go/protocol.structDecodeFuncOf.func1

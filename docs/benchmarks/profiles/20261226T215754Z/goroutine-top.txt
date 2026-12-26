@@ -1,0 +1,32 @@
+File: nexo-api
+Build ID: 66cc0680cf8b20005c28adf8af69d43d55743de3
+Type: goroutine
+Time: 2026-12-26 16:58:07 -05
+Showing nodes accounting for 20, 100% of 20 total
+Showing top 25 nodes out of 54
+      flat  flat%   sum%        cum   cum%
+        17 85.00% 85.00%         17 85.00%  runtime.gopark
+         1  5.00% 90.00%          1  5.00%  runtime.goroutineProfileWithLabels
+         1  5.00% 95.00%          1  5.00%  runtime.notetsleepg
+         1  5.00%   100%          1  5.00%  syscall.Syscall
+         0     0%   100%          8 40.00%  bufio.(*Reader).Peek
+         0     0%   100%          8 40.00%  bufio.(*Reader).fill
+         0     0%   100%          1  5.00%  github.com/jackc/pgx/v5/pgxpool.(*Pool).backgroundHealthCheck
+         0     0%   100%          1  5.00%  github.com/jackc/pgx/v5/pgxpool.newPool.func5
+         0     0%   100%          1  5.00%  github.com/ricardober93/nexo/internal/platform/httpserver.(*Server).Run
+         0     0%   100%          1  5.00%  github.com/ricardober93/nexo/internal/platform/httpserver.(*Server).Run.func1
+         0     0%   100%          1  5.00%  go.opentelemetry.io/otel/sdk/metric.(*PeriodicReader).run
+         0     0%   100%          1  5.00%  go.opentelemetry.io/otel/sdk/metric.NewPeriodicReader.func2
+         0     0%   100%          1  5.00%  go.opentelemetry.io/otel/sdk/trace.(*batchSpanProcessor).processQueue
+         0     0%   100%          1  5.00%  go.opentelemetry.io/otel/sdk/trace.NewBatchSpanProcessor.func2
+         0     0%   100%          2 10.00%  internal/poll.(*FD).Accept
+         0     0%   100%          9 45.00%  internal/poll.(*FD).Read
+         0     0%   100%         10 50.00%  internal/poll.(*pollDesc).wait
+         0     0%   100%         10 50.00%  internal/poll.(*pollDesc).waitRead (inline)
+         0     0%   100%          1  5.00%  internal/poll.ignoringEINTRIO (inline)
+         0     0%   100%         10 50.00%  internal/poll.runtime_pollWait
+         0     0%   100%          1  5.00%  main.main
+         0     0%   100%          1  5.00%  main.run
+         0     0%   100%          1  5.00%  main.run.func3
+         0     0%   100%          2 10.00%  net.(*TCPListener).Accept
+         0     0%   100%          2 10.00%  net.(*TCPListener).accept

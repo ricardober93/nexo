@@ -29,17 +29,104 @@ Se pueden sobreescribir con `NEXO_API_PORT`, `NEXO_POSTGRES_PORT`, `NEXO_KAFKA_P
 
 ```bash
 scripts/bench.sh baseline
+scripts/bench.sh sustained --minutes 60
+scripts/bench.sh stress
+scripts/profile.sh
 ```
 
-El script:
+El script `bench.sh`:
 
 1. Reinicia el proyecto Compose `nexo-bench` y levanta PostgreSQL, Kafka, simuladores, API, worker y Prometheus.
-2. Ejecuta el escenario k6 `tests/performance/k6/scenarios/baseline.js` con exportacion de resumen.
+2. Ejecuta el escenario k6 indicado (`baseline.js`, `sustained.js` o `stress.js`) con exportacion de resumen.
 3. Verifica las invariantes financieras contra la API y los extractos de los simuladores con `tests/performance/cmd/benchverify`.
 4. Consulta Prometheus para la latencia interna, la latencia de proveedores, CPU, memoria, GC, conexiones SQL y lag del outbox.
-5. Genera un reporte Markdown en `docs/benchmarks/reports/baseline-<timestamp>.md` con `tests/performance/cmd/benchreport`.
+5. Genera un reporte Markdown y su JSON de entrada en `docs/benchmarks/reports/<escenario>-<timestamp>.md` y `.json` con `tests/performance/cmd/benchreport`.
 
-Variables utiles: `VUS` (por defecto `2`), `DURATION` (por defecto `15s`), `THINK_TIME` en segundos (por defecto `0.5`) y `PROM_RANGE` (por defecto `2m`). El stack queda levantado para inspeccion; se detiene con `docker compose -p nexo-bench down -v`.
+Variables utiles por escenario:
+
+- `baseline`: `VUS` (por defecto `2`), `DURATION` (por defecto `15s`), `THINK_TIME` en segundos (por defecto `0.5`) y `PROM_RANGE` (por defecto `2m`).
+- `sustained`: `--minutes N` o `MINUTES` (por defecto `60`), `VUS` (por defecto `1`), `THINK_TIME` (por defecto `1`) y `PROM_RANGE` (por defecto `(N+1)m`).
+- `stress`: `THINK_TIME` (por defecto `0.05`), `STRESS_STAGES` como JSON de etapas k6 y `PROM_RANGE` (por defecto `3m`). La rampa por defecto es 5 VUs 30s, 15 VUs 30s, 30 VUs 30s y bajada 20s.
+- `VERIFY_TIMEOUT`: tiempo maximo para verificar invariantes al final (por defecto `10m`).
+- `NEXO_RATE_LIMIT_REQUESTS`: limite de tasa por tenant del stack de benchmarks (por defecto `600000`, frente a `600` del stack normal) para no medir el limitador en lugar de la capacidad del sistema; se registra en la configuracion del reporte. El verificador de invariantes reintenta respuestas `429` respetando `Retry-After`.
+
+`stress.js` no define umbrales que hagan fallar la ejecucion por degradacion esperada: registra el punto de degradacion con la metrica `degradation_vus` (VUs activos cuando una respuesta es 5xx/429 o supera 2000 ms) y `bench.sh` lo publica en el reporte. Las invariantes financieras se siguen verificando y una violacion hace fallar la ejecucion.
+
+Para comparar antes y despues de una optimizacion, se pasa el JSON de una ejecucion anterior:
+
+```bash
+NEXO_BENCH_COMPARE_BEFORE=docs/benchmarks/reports/baseline-<antes>.json \
+NEXO_BENCH_OPTIMIZATION="descripcion de la optimizacion" \
+scripts/bench.sh baseline
+```
+
+El stack queda levantado para inspeccion; se detiene con `docker compose -p nexo-bench down -v`.
+
+## Perfilado
+
+`scripts/profile.sh` ejecuta carga con `baseline.js`, captura perfiles de CPU (10 s), heap y goroutines desde `/debug/pprof` y consulta Prometheus para CPU, memoria, GC, conexiones SQL y lag del outbox. Escribe los perfiles `.pprof`, los resumenes `*-top.txt` generados con `go tool pprof` y un `README.md` en `docs/benchmarks/profiles/<timestamp>/`.
+
+El servidor pprof solo se activa cuando `NEXO_PROFILE_ADDR` no esta vacio; `profile.sh` lo fija en `0.0.0.0:6060` dentro del stack local `nexo-bench` y lo publica en `127.0.0.1:26060`. No debe exponerse en entornos compartidos ni de produccion. El stack queda levantado con pprof habilitado localmente; se detiene con `docker compose -p nexo-bench down -v`.
+
+## Resultados publicados
+
+Todas las ejecuciones siguientes se hicieron en un Apple M1 Pro (10 CPUs, 16 GB RAM), macOS (Darwin 27.2.0), Go 1.27.5, k6 v2.4.0 y Docker sobre Colima. Cada reporte enlazado incluye hardware, version, configuracion y fecha, y su JSON de entrada correspondiente.
+
+### Linea base
+
+| Ejecucion | Commit | Throughput | e2e p50 / p95 / p99 | Errores | Interna p95 | Externa p95 | CPU | RAM | GC | SQL | Outbox max / antiguedad | Invariantes (pagos / asientos / ops externas) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Pre-optimizacion ([reporte](reports/baseline-20261226T213714Z.md)) | `6feeaf0` | 18.41 req/s | 6.32 / 21.00 / 26.35 ms | 0.0000 | 4.75 ms | 9.50 ms | 1.51 s | 21.88 MB | 21 | 1 | 6 / 0.89 s | 56 / 56 / 112 |
+| Post-optimizacion ([reporte](reports/baseline-20261226T215943Z.md)) | `6fb93d9` | 18.61 req/s | 6.12 / 18.53 / 37.34 ms | 0.0000 | 4.75 ms | 9.50 ms | 1.44 s | 18.13 MB | 21 | 1 | 6 / 1.00 s | 56 / 56 / 112 |
+
+La linea base usa 2 VUs con 0.5 s de pausa por iteracion, por lo que el throughput esta limitado por el tiempo de pensamiento y no mide la capacidad maxima. Las diferencias entre ambas ejecuciones estan dentro del ruido de una corrida corta y no demuestran por si solas el efecto de la optimizacion. La ejecucion previa uso el limite de tasa por defecto (600) y la posterior `NEXO_RATE_LIMIT_REQUESTS=600000`; con 281 solicitudes el limite no fue restrictivo en ninguna de las dos.
+
+### Estres
+
+([Reporte](reports/stress-20261226T215541Z.md), commit `c203f0d`.) Rampa de 5, 15 y 30 VUs (30 s por escalon, bajada de 20 s, 110 s en total) con 0.05 s de pausa:
+
+- 12,420 iteraciones y 62,101 solicitudes HTTP; 564.21 req/s; errores 0.0000.
+- Latencia extremo a extremo p50 7.37 ms, p95 36.48 ms, p99 63.07 ms; interna p95 4.93 ms; externa p95 9.53 ms.
+- CPU 195.19 s, memoria 26.38 MB, GC 1615 ciclos, conexiones SQL maximas 6.
+- Outbox pendientes maximos 16,432 con antiguedad maxima 113.54 s.
+- Invariantes cumplidas: 12,420 pagos, 12,420 asientos y 24,840 operaciones externas verificadas.
+- Punto de degradacion HTTP: sin respuestas 5xx/429 ni latencias mayores a 2000 ms hasta 30 VUs. El primer cuello de botella observado fue asincrono: el backlog del outbox crecio hasta 16,432 eventos con 113.54 s de antiguedad, por lo que el worker no sostuvo el ritmo de la API bajo esa carga.
+
+La primera ejecucion de estres con el limite de tasa por defecto (600) agoto el token bucket y el verificador de invariantes recibio `429`; se corrigio subiendo `NEXO_RATE_LIMIT_REQUESTS` en el stack de benchmarks (registrado en la configuracion de cada reporte), anadiendo reintentos con `Retry-After` en el verificador y evitando el bucle sin pausa de k6 tras un fallo de creacion. Ese reporte fallido no se publica.
+
+### Optimizacion: hash canonico de payload idempotente
+
+`CanonicalPayloadHash` se midio con `go test -bench=BenchmarkCanonicalPayloadHash` en el mismo equipo:
+
+| Medicion | ns/op | B/op | allocs/op |
+| --- | --- | --- | --- |
+| Antes (commit `6feeaf0`) | 3084 | 2085 | 42 |
+| Despues (commit `6fb93d9`) | 420.4 | 240 | 3 |
+
+La optimizacion anade un fast-path tipado para `createPaymentPayload`, `refundPayload` y `authorizePayload`, con los campos ordenados lexicograficamente por clave JSON, y conserva el camino generico para cualquier otro payload. Una prueba compara el hash del fast-path con el camino generico, incluyendo escapes `<&>` y enteros mayores que `2^53`. El reporte de linea base post-optimizacion incluye la seccion comparativa generada por `bench.sh`; como la linea base esta limitada por el tiempo de pensamiento, la evidencia directa de la mejora es el benchmark aislado.
+
+Otros benchmarks de Go medidos tras la optimizacion (Apple M1 Pro):
+
+- `BenchmarkNewMoney`: 8.355 ns/op, 0 B/op, 0 allocs/op.
+- `BenchmarkPaymentAuthorizationCaptureLifecycle`: 42.82 ns/op, 0 B/op, 0 allocs/op.
+- `BenchmarkPaymentRefundReservation`: 115.9 ns/op, 0 B/op, 0 allocs/op.
+- `BenchmarkNewJournalEntryCaptureWithFee`: 180.4 ns/op, 224 B/op, 1 alloc/op.
+
+### Perfilado
+
+([Perfil](profiles/20261226T215754Z/README.md), commit `c203f0d`.) Carga de 4 VUs durante 30 s con 0.1 s de pausa: 932 iteraciones, 4,661 solicitudes HTTP (154.96 req/s), 0% de errores. Recursos observados: CPU 4.54 s, memoria 26.45 MB, GC 55.51 ciclos, conexiones SQL maximas 4, outbox pendientes maximos 113 con antiguedad maxima 2.20 s.
+
+- `cpu-top.txt`: 10 s de perfil con 2.01 s de muestras (20.10% de un CPU); el 35.82% del tiempo plano esta en `Syscall6` y el 15.92% en `runtime.futex`, consistente con una carga ligera dominada por E/S y espera de red.
+- `heap-top.txt`: 6.39 MB en uso; las mayores contribuciones son buffers de `pprof`, `runtime.mallocgc`, cache de sentencias de `pgx`, `strings.Replacer` y decodificacion de Kafka.
+- `goroutine-top.txt`: 20 goroutines, 17 en `runtime.gopark` (espera de red, pool de PostgreSQL y lectores de Kafka).
+
+## Limitaciones
+
+- Los objetivos de laboratorio (500 req/s, p95 interno menor a 200 ms, 60 minutos y 90% de cobertura) siguen etiquetados como objetivos de referencia en los reportes; solo se publican los valores medidos.
+- Los escenarios locales usan proveedores simulados sincronicos: las respuestas `202` y la tasa de finalizacion asincrona no se ejercitan (aceptadas y completadas son 0 en estas corridas); el flujo k6 las soporta si un proveedor responde de forma asincrona.
+- El estres llega hasta 30 VUs y no encontro degradacion HTTP; si expuso backlog en el outbox. No se optimizo el worker ni se probaron cargas mayores.
+- El perfilado con pprof solo se habilita en el stack local de benchmarks mediante `NEXO_PROFILE_ADDR`; no se expone en otros entornos.
+- Los numeros corresponden a un portatil con Docker sobre Colima y no son extrapolables a otro hardware ni a produccion.
 
 ## Benchmarks de Go
 

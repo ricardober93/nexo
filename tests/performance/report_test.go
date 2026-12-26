@@ -143,6 +143,25 @@ func TestReportWriteMarkdownRequiresHardwareVersionConfigurationAndDate(t *testi
 	}
 }
 
+func TestReportWriteMarkdownRendersStressDegradationPoint(t *testing.T) {
+	report := validReport()
+	report.Scenario = "stress"
+	report.Metrics.DegradationPoint = "degradación observada desde ~30 VUs activos"
+	var out bytes.Buffer
+	if err := report.WriteMarkdown(&out); err != nil {
+		t.Fatalf("WriteMarkdown() unexpected error = %v", err)
+	}
+	text := out.String()
+	for _, want := range []string{
+		"stress",
+		"Punto de degradación:** degradación observada desde ~30 VUs activos",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("stress report missing %q:\n%s", want, text)
+		}
+	}
+}
+
 func TestReportWriteMarkdownRendersBeforeAfterComparison(t *testing.T) {
 	report := validReport()
 	before := report.Metrics

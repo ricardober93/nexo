@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -325,26 +326,58 @@ func fetchStatement(ctx context.Context, client *http.Client, providerURL, provi
 }
 
 func getJSON(ctx context.Context, client *http.Client, endpoint, token string, dst any) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return err
+	const maxRateLimitRetries = 10
+	for attempt := 0; ; attempt++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+		if err != nil {
+			return err
+		}
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return err
+		}
+		if resp.StatusCode == http.StatusTooManyRequests && attempt < maxRateLimitRetries {
+			wait := rateLimitRetryAfter(resp.Header.Get("Retry-After"))
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			_ = resp.Body.Close()
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(wait):
+			}
+			continue
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+			_ = resp.Body.Close()
+			return fmt.Errorf("GET %s: status %d body=%s", endpoint, resp.StatusCode, strings.TrimSpace(string(raw)))
+		}
+		decodeErr := json.NewDecoder(resp.Body).Decode(dst)
+		_ = resp.Body.Close()
+		if decodeErr != nil {
+			return fmt.Errorf("decode %s: %w", endpoint, decodeErr)
+		}
+		return nil
 	}
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
+}
+
+func rateLimitRetryAfter(header string) time.Duration {
+	value := strings.TrimSpace(header)
+	if value == "" {
+		return time.Second
 	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return err
+	seconds, err := strconv.Atoi(value)
+	if err != nil || seconds < 0 {
+		return time.Second
 	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return fmt.Errorf("GET %s: status %d body=%s", endpoint, resp.StatusCode, strings.TrimSpace(string(raw)))
+	wait := time.Duration(seconds) * time.Second
+	if wait > 5*time.Second {
+		return 5 * time.Second
 	}
-	if err := json.NewDecoder(resp.Body).Decode(dst); err != nil {
-		return fmt.Errorf("decode %s: %w", endpoint, err)
-	}
-	return nil
+	return wait
 }
 
 // ValidateDestination rejects destinations that are not loopback, private

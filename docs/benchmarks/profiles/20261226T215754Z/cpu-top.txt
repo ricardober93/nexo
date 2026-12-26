@@ -1,0 +1,34 @@
+File: nexo-api
+Build ID: 66cc0680cf8b20005c28adf8af69d43d55743de3
+Type: cpu
+Time: 2026-12-26 16:57:56 -05
+Duration: 10s, Total samples = 2.01s (20.10%)
+Showing nodes accounting for 1.44s, 71.64% of 2.01s total
+Dropped 214 nodes (cum <= 0.01s)
+Showing top 25 nodes out of 285
+      flat  flat%   sum%        cum   cum%
+     0.72s 35.82% 35.82%      0.72s 35.82%  internal/runtime/syscall/linux.Syscall6
+     0.32s 15.92% 51.74%      0.32s 15.92%  runtime.futex
+     0.05s  2.49% 54.23%      0.05s  2.49%  addMulVVWx
+     0.03s  1.49% 55.72%      0.03s  1.49%  regexp/syntax.IsWordChar
+     0.03s  1.49% 57.21%      0.05s  2.49%  runtime.(*timers).check
+     0.02s     1% 58.21%      0.02s     1%  context.(*valueCtx).Done
+     0.02s     1% 59.20%      0.06s  2.99%  github.com/jackc/pgx/v5/pgtype.(*Map).Encode
+     0.02s     1% 60.20%      0.02s     1%  internal/runtime/atomic.(*Uintptr).Swap (inline)
+     0.02s     1% 61.19%      0.03s  1.49%  runtime.mapaccess2_faststr
+     0.02s     1% 62.19%      0.02s     1%  runtime.memmove
+     0.02s     1% 63.18%      0.02s     1%  runtime.nanotime (inline)
+     0.02s     1% 64.18%      0.10s  4.98%  runtime.netpoll
+     0.02s     1% 65.17%      0.02s     1%  runtime.osyield
+     0.02s     1% 66.17%      0.02s     1%  runtime.runqget (inline)
+     0.01s   0.5% 66.67%      0.02s     1%  context.(*cancelCtx).Done
+     0.01s   0.5% 67.16%      0.03s  1.49%  context.(*cancelCtx).propagateCancel
+     0.01s   0.5% 67.66%      0.02s     1%  context.(*valueCtx).Value
+     0.01s   0.5% 68.16%      0.02s     1%  crypto/internal/fips140/bigmod.(*Nat).Add
+     0.01s   0.5% 68.66%      0.19s  9.45%  github.com/jackc/pgx/v5/pgconn.(*PgConn).peekMessage
+     0.01s   0.5% 69.15%      0.18s  8.96%  github.com/jackc/pgx/v5/pgproto3.(*Frontend).Receive
+     0.01s   0.5% 69.65%      0.26s 12.94%  github.com/ricardober93/nexo/internal/payments/application.(*PaymentService).settleAttempt
+     0.01s   0.5% 70.15%      0.50s 24.88%  internal/poll.(*FD).Write
+     0.01s   0.5% 70.65%      0.20s  9.95%  net.(*conn).Read
+     0.01s   0.5% 71.14%      0.03s  1.49%  net/http.(*Request).write
+     0.01s   0.5% 71.64%      0.45s 22.39%  runtime.findRunnable

@@ -9,8 +9,38 @@ fi
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-if [[ "$SCENARIO" != "baseline" ]]; then
-  echo "bench.sh: scenario '$SCENARIO' is not implemented yet (available: baseline)" >&2
+case "$SCENARIO" in
+  baseline | sustained | stress) ;;
+  *)
+    echo "bench.sh: unknown scenario '$SCENARIO' (available: baseline, sustained, stress)" >&2
+    exit 2
+    ;;
+esac
+
+MINUTES="${MINUTES:-60}"
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --minutes)
+      if [[ $# -lt 2 ]]; then
+        echo "bench.sh: --minutes requires a value" >&2
+        exit 2
+      fi
+      MINUTES="$2"
+      shift 2
+      ;;
+    --minutes=*)
+      MINUTES="${1#*=}"
+      shift
+      ;;
+    *)
+      echo "bench.sh: unknown argument '$1'" >&2
+      exit 2
+      ;;
+  esac
+done
+
+if ! [[ "$MINUTES" =~ ^[0-9]+$ ]] || [[ "$MINUTES" -lt 1 ]]; then
+  echo "bench.sh: minutes must be a positive integer, got '$MINUTES'" >&2
   exit 2
 fi
 
@@ -28,33 +58,60 @@ export NEXO_TEMPO_PORT="${NEXO_TEMPO_PORT:-23200}"
 export NEXO_OTLP_GRPC_PORT="${NEXO_OTLP_GRPC_PORT:-24317}"
 export NEXO_OTLP_HTTP_PORT="${NEXO_OTLP_HTTP_PORT:-24318}"
 export NEXO_PROFILE_PORT="${NEXO_PROFILE_PORT:-26060}"
+export NEXO_RATE_LIMIT_REQUESTS="${NEXO_RATE_LIMIT_REQUESTS:-600000}"
 
-VUS="${VUS:-2}"
-DURATION="${DURATION:-15s}"
-THINK_TIME="${THINK_TIME:-0.5}"
-PROM_RANGE="${PROM_RANGE:-2m}"
+case "$SCENARIO" in
+  baseline)
+    VUS="${VUS:-2}"
+    DURATION="${DURATION:-15s}"
+    THINK_TIME="${THINK_TIME:-0.5}"
+    PROM_RANGE="${PROM_RANGE:-2m}"
+    K6_SCRIPT="baseline.js"
+    CONFIGURATION_EXTRA=""
+    ;;
+  sustained)
+    VUS="${VUS:-1}"
+    DURATION="${DURATION:-${MINUTES}m}"
+    THINK_TIME="${THINK_TIME:-1}"
+    PROM_RANGE="${PROM_RANGE:-$((MINUTES + 1))m}"
+    K6_SCRIPT="sustained.js"
+    CONFIGURATION_EXTRA=" minutes=${MINUTES}"
+    ;;
+  stress)
+    VUS="ramp"
+    DURATION="stages"
+    THINK_TIME="${THINK_TIME:-0.05}"
+    PROM_RANGE="${PROM_RANGE:-3m}"
+    K6_SCRIPT="stress.js"
+    CONFIGURATION_EXTRA=" stages=${STRESS_STAGES:-default}"
+    ;;
+esac
+
 API_URL="http://127.0.0.1:${NEXO_API_PORT}"
 PROM_URL="http://127.0.0.1:${NEXO_PROMETHEUS_PORT}"
 
-if ! command -v k6 >/dev/null 2>&1; then
-  echo "bench.sh: k6 not found in PATH (install k6 v2.4.0 or newer)" >&2
-  exit 1
+COMPARE_BEFORE="${NEXO_BENCH_COMPARE_BEFORE:-}"
+OPTIMIZATION="${NEXO_BENCH_OPTIMIZATION:-}"
+if [[ -n "$COMPARE_BEFORE" ]]; then
+  if [[ -z "$OPTIMIZATION" ]]; then
+    echo "bench.sh: NEXO_BENCH_OPTIMIZATION is required with NEXO_BENCH_COMPARE_BEFORE" >&2
+    exit 2
+  fi
+  if [[ ! -f "$COMPARE_BEFORE" ]]; then
+    echo "bench.sh: NEXO_BENCH_COMPARE_BEFORE file not found: $COMPARE_BEFORE" >&2
+    exit 2
+  fi
 fi
-if ! command -v jq >/dev/null 2>&1; then
-  echo "bench.sh: jq not found in PATH" >&2
-  exit 1
-fi
-if ! command -v docker >/dev/null 2>&1; then
-  echo "bench.sh: docker not found in PATH" >&2
-  exit 1
-fi
+
+for command in k6 jq docker rsync curl; do
+  if ! command -v "$command" >/dev/null 2>&1; then
+    echo "bench.sh: $command not found in PATH" >&2
+    exit 1
+  fi
+done
 
 BENCH_SRC="${NEXO_BENCH_SRC:-$HOME/.cache/nexo-bench-src}"
 mkdir -p "$BENCH_SRC"
-if ! command -v rsync >/dev/null 2>&1; then
-  echo "bench.sh: rsync not found in PATH" >&2
-  exit 1
-fi
 rsync -a --delete \
   --exclude '.git' \
   --exclude 'web' \
@@ -90,16 +147,24 @@ curl -fsS "${PROM_URL}/-/ready" >/dev/null
 sleep 2
 
 SUMMARY="$TMP_DIR/k6-summary.json"
-echo "bench: running k6 baseline (vus=$VUS duration=$DURATION think_time=${THINK_TIME}s)"
+K6_ENV=(-e API_URL="$API_URL" -e THINK_TIME="$THINK_TIME")
+if [[ "$SCENARIO" == "baseline" ]]; then
+  K6_ENV+=(-e VUS="$VUS" -e DURATION="$DURATION")
+elif [[ "$SCENARIO" == "sustained" ]]; then
+  K6_ENV+=(-e VUS="$VUS" -e MINUTES="$MINUTES")
+else
+  if [[ -n "${STRESS_STAGES:-}" ]]; then
+    K6_ENV+=(-e STRESS_STAGES="$STRESS_STAGES")
+  fi
+fi
+
+echo "bench: running k6 $SCENARIO (vus=$VUS duration=$DURATION think_time=${THINK_TIME}s)"
 set +e
 k6 run \
   --summary-export "$SUMMARY" \
   --summary-trend-stats "avg,min,med,max,p(50),p(90),p(95),p(99)" \
-  -e API_URL="$API_URL" \
-  -e VUS="$VUS" \
-  -e DURATION="$DURATION" \
-  -e THINK_TIME="$THINK_TIME" \
-  "$ROOT/tests/performance/k6/scenarios/baseline.js"
+  "${K6_ENV[@]}" \
+  "$ROOT/tests/performance/k6/scenarios/${K6_SCRIPT}"
 K6_EXIT=$?
 set -e
 sleep 3
@@ -110,6 +175,7 @@ PROVIDERS="alpha-pay=http://127.0.0.1:${NEXO_PROVIDER_ALPHA_PORT},beta-pay=http:
 go run ./tests/performance/cmd/benchverify \
   -api-url "$API_URL" \
   -providers "$PROVIDERS" \
+  -timeout "${VERIFY_TIMEOUT:-10m}" \
   -output "$INVARIANTS"
 
 prom_query() {
@@ -145,6 +211,16 @@ ASYNC_COMPLETED="$(jq -r '.metrics.async_completed.count // .metrics.async_compl
 ASYNC_P95="$(jq -r '.metrics.async_completion_time["p(95)"] // .metrics.async_completion_time.values["p(95)"] // 0' "$SUMMARY")"
 ASYNC_RATE="$(awk -v accepted="$ASYNC_ACCEPTED" -v completed="$ASYNC_COMPLETED" 'BEGIN { if (accepted > 0) printf "%.4f", completed / accepted; else printf "0" }')"
 
+DEGRADATION_POINT=""
+if [[ "$SCENARIO" == "stress" ]]; then
+  DEGRADATION_VUS="$(jq -r '.metrics.degradation_vus.min // .metrics.degradation_vus.values.min // "null"' "$SUMMARY")"
+  if [[ "$DEGRADATION_VUS" == "null" || -z "$DEGRADATION_VUS" ]]; then
+    DEGRADATION_POINT="sin degradación observada (ninguna respuesta 5xx/429 ni latencia > 2000 ms)"
+  else
+    DEGRADATION_POINT="$(awk -v vus="$DEGRADATION_VUS" 'BEGIN { printf "degradación observada desde ~%.0f VUs activos (respuesta 5xx/429 o latencia > 2000 ms)", vus }')"
+  fi
+fi
+
 if [[ "$(uname -s)" == "Darwin" ]]; then
   CPU_MODEL="$(sysctl -n machdep.cpu.brand_string 2>/dev/null || uname -m)"
   CPU_COUNT="$(sysctl -n hw.ncpu 2>/dev/null || echo unknown)"
@@ -162,19 +238,15 @@ GIT_COMMIT="$(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
 GO_VERSION="$(go version 2>/dev/null | awk '{print $3}' || echo unknown)"
 K6_VERSION="$(k6 version 2>/dev/null | awk '{print $2}' || echo unknown)"
 VERSION="${GO_VERSION} commit=${GIT_COMMIT} k6=${K6_VERSION}"
-CONFIGURATION="vus=${VUS} duration=${DURATION} think_time_s=${THINK_TIME} provider_timeout_ms=5000 compose_project=${COMPOSE_PROJECT_NAME} scenario=baseline"
+CONFIGURATION="vus=${VUS} duration=${DURATION}${CONFIGURATION_EXTRA} think_time_s=${THINK_TIME} provider_timeout_ms=5000 rate_limit_requests=${NEXO_RATE_LIMIT_REQUESTS} compose_project=${COMPOSE_PROJECT_NAME} scenario=${SCENARIO}"
 
 mkdir -p "$ROOT/docs/benchmarks/reports"
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 REPORT_FILE="$ROOT/docs/benchmarks/reports/${SCENARIO}-${STAMP}.md"
+REPORT_JSON="$ROOT/docs/benchmarks/reports/${SCENARIO}-${STAMP}.json"
 INPUT_JSON="$TMP_DIR/report-input.json"
 
-jq -n \
-  --arg scenario "$SCENARIO" \
-  --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-  --arg hardware "$HARDWARE" \
-  --arg version "$VERSION" \
-  --arg configuration "$CONFIGURATION" \
+METRICS_JSON="$(jq -n \
   --argjson throughput "$THROUGHPUT" \
   --argjson p50 "$P50" \
   --argjson p95 "$P95" \
@@ -196,6 +268,49 @@ jq -n \
   --argjson db_connections "$DB_CONNECTIONS" \
   --argjson outbox_pending "$OUTBOX_PENDING" \
   --argjson outbox_oldest "$OUTBOX_OLDEST" \
+  --arg degradation_point "$DEGRADATION_POINT" \
+  '{
+    throughput_rps: $throughput,
+    p50_ms: $p50,
+    p95_ms: $p95,
+    p99_ms: $p99,
+    error_rate: $error_rate,
+    internal_p50_ms: $internal_p50,
+    internal_p95_ms: $internal_p95,
+    internal_p99_ms: $internal_p99,
+    external_p50_ms: $external_p50,
+    external_p95_ms: $external_p95,
+    external_p99_ms: $external_p99,
+    async_accepted: $async_accepted,
+    async_completed: $async_completed,
+    async_completion_rate: $async_completion_rate,
+    async_completion_p95_ms: $async_completion_p95,
+    cpu_seconds: $cpu_seconds,
+    memory_mb: $memory_mb,
+    gc_cycles: $gc_cycles,
+    db_connections: $db_connections,
+    outbox_pending: $outbox_pending,
+    outbox_oldest_age_seconds: $outbox_oldest,
+    degradation_point: (if $degradation_point == "" then null else $degradation_point end)
+  }')"
+
+COMPARISON_JSON="null"
+if [[ -n "$COMPARE_BEFORE" ]]; then
+  COMPARISON_JSON="$(jq -n \
+    --arg optimization "$OPTIMIZATION" \
+    --slurpfile before "$COMPARE_BEFORE" \
+    --argjson after "$METRICS_JSON" \
+    '{optimization: $optimization, before: $before[0].metrics, after: $after}')"
+fi
+
+jq -n \
+  --arg scenario "$SCENARIO" \
+  --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  --arg hardware "$HARDWARE" \
+  --arg version "$VERSION" \
+  --arg configuration "$CONFIGURATION" \
+  --argjson metrics "$METRICS_JSON" \
+  --argjson comparison "$COMPARISON_JSON" \
   --slurpfile invariants "$INVARIANTS" \
   '{
     scenario: $scenario,
@@ -203,34 +318,15 @@ jq -n \
     hardware: $hardware,
     version: $version,
     configuration: $configuration,
-    metrics: {
-      throughput_rps: $throughput,
-      p50_ms: $p50,
-      p95_ms: $p95,
-      p99_ms: $p99,
-      error_rate: $error_rate,
-      internal_p50_ms: $internal_p50,
-      internal_p95_ms: $internal_p95,
-      internal_p99_ms: $internal_p99,
-      external_p50_ms: $external_p50,
-      external_p95_ms: $external_p95,
-      external_p99_ms: $external_p99,
-      async_accepted: $async_accepted,
-      async_completed: $async_completed,
-      async_completion_rate: $async_completion_rate,
-      async_completion_p95_ms: $async_completion_p95,
-      cpu_seconds: $cpu_seconds,
-      memory_mb: $memory_mb,
-      gc_cycles: $gc_cycles,
-      db_connections: $db_connections,
-      outbox_pending: $outbox_pending,
-      outbox_oldest_age_seconds: $outbox_oldest
-    },
-    invariants: $invariants[0]
+    metrics: $metrics,
+    invariants: $invariants[0],
+    comparison: $comparison
   }' > "$INPUT_JSON"
 
+cp "$INPUT_JSON" "$REPORT_JSON"
 go run ./tests/performance/cmd/benchreport -input "$INPUT_JSON" -output "$REPORT_FILE"
 echo "bench: report written to $REPORT_FILE"
+echo "bench: report input written to $REPORT_JSON"
 
 INVARIANTS_OK=0
 if ! jq -e '.violations | length == 0' "$INVARIANTS" >/dev/null; then
