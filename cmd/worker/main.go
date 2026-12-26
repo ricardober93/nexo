@@ -161,11 +161,28 @@ func run() error {
 		return err
 	}
 
+	var kafkaBroker *outbox.KafkaBroker
+	var relay *outbox.Relay
+	if len(cfg.KafkaBrokers) > 0 {
+		kafkaBroker = outbox.NewKafkaBroker(cfg.KafkaBrokers)
+		relay, err = outbox.NewRelay(pool, kafkaBroker,
+			outbox.WithBatchSize(cfg.OutboxRelayBatchSize),
+			outbox.WithPollInterval(cfg.OutboxRelayInterval),
+			outbox.WithBackoff(cfg.OutboxRelayBaseBackoff, cfg.OutboxRelayMaxBackoff),
+		)
+		if err != nil {
+			return err
+		}
+	}
+
 	logger.Info("worker_started",
 		"recovery_interval_ms", cfg.RecoveryInterval.Milliseconds(),
 		"recovery_batch_size", cfg.RecoveryBatchSize,
 		"reconciliation_interval_ms", cfg.ReconciliationInterval.Milliseconds(),
 		"reconciliation_batch_size", cfg.ReconciliationBatchSize,
+		"outbox_relay_interval_ms", cfg.OutboxRelayInterval.Milliseconds(),
+		"outbox_relay_batch_size", cfg.OutboxRelayBatchSize,
+		"kafka_brokers", len(cfg.KafkaBrokers),
 	)
 
 	runCtx, cancelRun := context.WithCancel(context.Background())
@@ -187,6 +204,17 @@ func run() error {
 			}
 		}
 	}()
+	relayDone := make(chan struct{})
+	if relay != nil {
+		go func() {
+			defer close(relayDone)
+			if err := relay.Run(runCtx); err != nil {
+				logger.Error("outbox_relay_failed", "error", err)
+			}
+		}()
+	} else {
+		close(relayDone)
+	}
 
 	<-ctx.Done()
 	logger.Info("worker_stopping", "timeout_ms", cfg.ShutdownTimeout.Milliseconds())
@@ -197,6 +225,15 @@ func run() error {
 	case <-shutdownCtx.Done():
 		cancelRun()
 		<-done
+	}
+	select {
+	case <-relayDone:
+	case <-shutdownCtx.Done():
+		cancelRun()
+		<-relayDone
+	}
+	if kafkaBroker != nil {
+		_ = kafkaBroker.Close()
 	}
 	logger.Info("worker_stopped")
 	return nil

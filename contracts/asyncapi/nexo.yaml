@@ -1,0 +1,157 @@
+asyncapi: 3.0.0
+info:
+  title: Nexo Payment Events
+  version: 1.0.0
+  description: |
+    Contratos de eventos versionados de Nexo. Los eventos se publican mediante
+    el outbox transaccional y el relay a Kafka con clave aggregate_id para
+    conservar el orden por pago. Kafka no es fuente de verdad de saldos ni de
+    estados de pago.
+servers:
+  kafka:
+    host: kafka:9092
+    protocol: kafka
+    description: Broker local de desarrollo y sandbox.
+channels:
+  paymentAuthorized:
+    address: nexo.payment.authorized.v1
+    messages:
+      PaymentAuthorized:
+        $ref: '#/components/messages/PaymentAuthorized'
+  paymentCaptured:
+    address: nexo.payment.captured.v1
+    messages:
+      PaymentCaptured:
+        $ref: '#/components/messages/PaymentCaptured'
+  paymentFailed:
+    address: nexo.payment.failed.v1
+    messages:
+      PaymentFailed:
+        $ref: '#/components/messages/PaymentFailed'
+  paymentCanceled:
+    address: nexo.payment.canceled.v1
+    messages:
+      PaymentCanceled:
+        $ref: '#/components/messages/PaymentCanceled'
+  paymentRefunded:
+    address: nexo.payment.refunded.v1
+    messages:
+      PaymentRefunded:
+        $ref: '#/components/messages/PaymentRefunded'
+  paymentPartiallyRefunded:
+    address: nexo.payment.partially_refunded.v1
+    messages:
+      PaymentPartiallyRefunded:
+        $ref: '#/components/messages/PaymentPartiallyRefunded'
+operations:
+  publishPaymentEvents:
+    action: send
+    channel:
+      $ref: '#/channels/paymentCaptured'
+    summary: Relay de eventos de pagos desde platform_outbox
+components:
+  messages:
+    PaymentAuthorized:
+      name: payment.authorized.v1
+      title: Pago autorizado
+      payload:
+        $ref: '#/components/schemas/PaymentEvent'
+    PaymentCaptured:
+      name: payment.captured.v1
+      title: Pago capturado
+      payload:
+        $ref: '#/components/schemas/PaymentEvent'
+    PaymentFailed:
+      name: payment.failed.v1
+      title: Pago fallido
+      payload:
+        $ref: '#/components/schemas/PaymentEvent'
+    PaymentCanceled:
+      name: payment.canceled.v1
+      title: Pago cancelado
+      payload:
+        $ref: '#/components/schemas/PaymentEvent'
+    PaymentRefunded:
+      name: payment.refunded.v1
+      title: Reembolso total liquidado
+      payload:
+        $ref: '#/components/schemas/RefundEvent'
+    PaymentPartiallyRefunded:
+      name: payment.partially_refunded.v1
+      title: Reembolso parcial liquidado
+      payload:
+        $ref: '#/components/schemas/RefundEvent'
+  schemas:
+    Money:
+      type: object
+      additionalProperties: false
+      required: [minor_units, currency]
+      properties:
+        minor_units:
+          type: integer
+          format: int64
+        currency:
+          type: string
+          pattern: '^[A-Z]{3}$'
+    EventEnvelope:
+      type: object
+      additionalProperties: false
+      required: [id, tenant_id, aggregate_type, aggregate_id, type, version, payload, occurred_at]
+      properties:
+        id:
+          type: string
+        tenant_id:
+          type: string
+        aggregate_type:
+          type: string
+          enum: [payment]
+        aggregate_id:
+          type: string
+        type:
+          type: string
+        version:
+          type: string
+          enum: [v1]
+        payload:
+          type: object
+        trace_parent:
+          type: string
+        occurred_at:
+          type: string
+          format: date-time
+    PaymentEvent:
+      type: object
+      additionalProperties: false
+      required: [payment_id, merchant_id, status, amount, provider_id]
+      properties:
+        payment_id:
+          type: string
+        merchant_id:
+          type: string
+        status:
+          type: string
+        amount:
+          $ref: '#/components/schemas/Money'
+        captured_amount:
+          $ref: '#/components/schemas/Money'
+        provider_id:
+          type: string
+        provider_reference:
+          type: string
+        reference:
+          type: string
+    RefundEvent:
+      type: object
+      additionalProperties: false
+      required: [refund_id, payment_id, amount, status]
+      properties:
+        refund_id:
+          type: string
+        payment_id:
+          type: string
+        amount:
+          $ref: '#/components/schemas/Money'
+        status:
+          type: string
+        provider_reference:
+          type: string

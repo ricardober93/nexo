@@ -74,19 +74,19 @@ func TestResolveRefundFromEvidenceSettlesIdempotently(t *testing.T) {
 	if payment.Status != domain.PaymentPartiallyRefunded || payment.RefundedAmount.MinorUnits != 40000 || payment.RefundedReservedAmount.MinorUnits != 0 {
 		t.Fatalf("payment after evidence settlement = %+v", payment)
 	}
-	if len(h.ledger.refundCalls) != 1 || len(h.events.events) != 1 {
-		t.Fatalf("side effects = ledger:%d events:%d, want 1/1", len(h.ledger.refundCalls), len(h.events.events))
+	if len(h.ledger.refundCalls) != 1 || len(refundEvents(h)) != 1 {
+		t.Fatalf("side effects = ledger:%d events:%d, want 1/1", len(h.ledger.refundCalls), len(refundEvents(h)))
 	}
-	if h.ledger.refundCalls[0].RefundID != refund.ID || h.events.events[0].Type != "payment.partially_refunded.v1" {
-		t.Fatalf("ledger/event = %+v / %+v", h.ledger.refundCalls[0], h.events.events[0])
+	if h.ledger.refundCalls[0].RefundID != refund.ID || refundEvents(h)[0].Type != "payment.partially_refunded.v1" {
+		t.Fatalf("ledger/event = %+v / %+v", h.ledger.refundCalls[0], refundEvents(h)[0])
 	}
 
 	// Same evidence twice is a no-op: no duplicate ledger entry or event.
 	if err := h.service.ResolveRefundFromEvidence(context.Background(), cmd); err != nil {
 		t.Fatalf("replay ResolveRefundFromEvidence() unexpected error = %v", err)
 	}
-	if len(h.ledger.refundCalls) != 1 || len(h.events.events) != 1 {
-		t.Fatalf("replay duplicated side effects: ledger:%d events:%d", len(h.ledger.refundCalls), len(h.events.events))
+	if len(h.ledger.refundCalls) != 1 || len(refundEvents(h)) != 1 {
+		t.Fatalf("replay duplicated side effects: ledger:%d events:%d", len(h.ledger.refundCalls), len(refundEvents(h)))
 	}
 	if err := h.service.ResolveRefundFromEvidence(context.Background(), ResolveRefundCommand{
 		TenantID: "ten_1", RefundID: refund.ID, Outcome: "FAILED",
@@ -116,8 +116,8 @@ func TestResolveRefundFromEvidenceReleasesReservation(t *testing.T) {
 	if payment.Status != domain.PaymentCaptured || payment.RefundedReservedAmount.MinorUnits != 0 || payment.RefundedAmount.MinorUnits != 0 {
 		t.Fatalf("payment after failed evidence = %+v", payment)
 	}
-	if len(h.ledger.refundCalls) != 0 || len(h.events.events) != 0 {
-		t.Fatalf("failed evidence produced ledger/events: %d/%d", len(h.ledger.refundCalls), len(h.events.events))
+	if len(h.ledger.refundCalls) != 0 || len(refundEvents(h)) != 0 {
+		t.Fatalf("failed evidence produced ledger/events: %d/%d", len(h.ledger.refundCalls), len(refundEvents(h)))
 	}
 
 	// The released amount is available for a new refund.
@@ -177,8 +177,8 @@ func TestResolveRefundFromEvidenceResolvesProcessingRefund(t *testing.T) {
 	if payment.Status != domain.PaymentPartiallyRefunded || payment.RefundedAmount.MinorUnits != 40000 || payment.RefundedReservedAmount.MinorUnits != 0 {
 		t.Fatalf("payment after processing evidence = %+v", payment)
 	}
-	if len(h.ledger.refundCalls) != 1 || len(h.events.events) != 1 {
-		t.Fatalf("side effects = ledger:%d events:%d, want 1/1", len(h.ledger.refundCalls), len(h.events.events))
+	if len(h.ledger.refundCalls) != 1 || len(refundEvents(h)) != 1 {
+		t.Fatalf("side effects = ledger:%d events:%d, want 1/1", len(h.ledger.refundCalls), len(refundEvents(h)))
 	}
 }
 
@@ -327,8 +327,8 @@ func TestRecoveryResolveOpenRefundsFromProviderStatus(t *testing.T) {
 	if payment.Status != domain.PaymentPartiallyRefunded || payment.RefundedAmount.MinorUnits != 40000 || payment.RefundedReservedAmount.MinorUnits != 0 {
 		t.Fatalf("payment after recovery = %+v", payment)
 	}
-	if len(h.ledger.refundCalls) != 1 || len(h.events.events) != 1 {
-		t.Fatalf("side effects = ledger:%d events:%d, want 1/1", len(h.ledger.refundCalls), len(h.events.events))
+	if len(h.ledger.refundCalls) != 1 || len(refundEvents(h)) != 1 {
+		t.Fatalf("side effects = ledger:%d events:%d, want 1/1", len(h.ledger.refundCalls), len(refundEvents(h)))
 	}
 }
 
@@ -357,8 +357,8 @@ func TestRecoveryResolveOpenRefundsReleasesUnknownWhenNotFound(t *testing.T) {
 	if payment.Status != domain.PaymentCaptured || payment.RefundedReservedAmount.MinorUnits != 0 {
 		t.Fatalf("payment after NOT_FOUND recovery = %+v", payment)
 	}
-	if len(h.ledger.refundCalls) != 0 || len(h.events.events) != 0 {
-		t.Fatalf("NOT_FOUND recovery produced ledger/events: %d/%d", len(h.ledger.refundCalls), len(h.events.events))
+	if len(h.ledger.refundCalls) != 0 || len(refundEvents(h)) != 0 {
+		t.Fatalf("NOT_FOUND recovery produced ledger/events: %d/%d", len(h.ledger.refundCalls), len(refundEvents(h)))
 	}
 }
 

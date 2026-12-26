@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -43,6 +44,11 @@ type Config struct {
 	RecoveryRetryDelay      time.Duration
 	ReconciliationInterval  time.Duration
 	ReconciliationBatchSize int
+	KafkaBrokers            []string
+	OutboxRelayInterval     time.Duration
+	OutboxRelayBatchSize    int
+	OutboxRelayBaseBackoff  time.Duration
+	OutboxRelayMaxBackoff   time.Duration
 	RateLimitTenantRequests int
 	RateLimitAPIKeyRequests int
 	RateLimitWindow         time.Duration
@@ -81,6 +87,10 @@ func FromEnv() (Config, error) {
 		RecoveryRetryDelay:      5 * time.Second,
 		ReconciliationInterval:  1 * time.Second,
 		ReconciliationBatchSize: 10,
+		OutboxRelayInterval:     1 * time.Second,
+		OutboxRelayBatchSize:    50,
+		OutboxRelayBaseBackoff:  1 * time.Second,
+		OutboxRelayMaxBackoff:   5 * time.Minute,
 		RateLimitTenantRequests: 600,
 		RateLimitAPIKeyRequests: 0,
 		RateLimitWindow:         60 * time.Second,
@@ -114,6 +124,16 @@ func FromEnv() (Config, error) {
 	}
 	if cfg.ReconciliationBatchSize, err = intEnv("NEXO_RECONCILIATION_BATCH_SIZE", cfg.ReconciliationBatchSize); err != nil {
 		return Config{}, err
+	}
+	if cfg.OutboxRelayBatchSize, err = intEnv("NEXO_OUTBOX_RELAY_BATCH_SIZE", cfg.OutboxRelayBatchSize); err != nil {
+		return Config{}, err
+	}
+	if raw := os.Getenv("NEXO_KAFKA_BROKERS"); raw != "" {
+		for _, broker := range strings.Split(raw, ",") {
+			if trimmed := strings.TrimSpace(broker); trimmed != "" {
+				cfg.KafkaBrokers = append(cfg.KafkaBrokers, trimmed)
+			}
+		}
 	}
 	if cfg.RateLimitTenantRequests, err = intEnv("NEXO_RATE_LIMIT_REQUESTS", cfg.RateLimitTenantRequests); err != nil {
 		return Config{}, err
@@ -171,6 +191,15 @@ func FromEnv() (Config, error) {
 	if cfg.ReconciliationInterval, err = durationMillisEnv("NEXO_RECONCILIATION_INTERVAL_MS", cfg.ReconciliationInterval, false); err != nil {
 		return Config{}, err
 	}
+	if cfg.OutboxRelayInterval, err = durationMillisEnv("NEXO_OUTBOX_RELAY_INTERVAL_MS", cfg.OutboxRelayInterval, false); err != nil {
+		return Config{}, err
+	}
+	if cfg.OutboxRelayBaseBackoff, err = durationMillisEnv("NEXO_OUTBOX_RELAY_BASE_BACKOFF_MS", cfg.OutboxRelayBaseBackoff, false); err != nil {
+		return Config{}, err
+	}
+	if cfg.OutboxRelayMaxBackoff, err = durationMillisEnv("NEXO_OUTBOX_RELAY_MAX_BACKOFF_MS", cfg.OutboxRelayMaxBackoff, false); err != nil {
+		return Config{}, err
+	}
 	if cfg.RateLimitWindow, err = durationMillisEnv("NEXO_RATE_LIMIT_WINDOW_MS", cfg.RateLimitWindow, false); err != nil {
 		return Config{}, err
 	}
@@ -195,6 +224,9 @@ func FromEnv() (Config, error) {
 	}
 	if cfg.ReconciliationBatchSize <= 0 {
 		return Config{}, fmt.Errorf("NEXO_RECONCILIATION_BATCH_SIZE must be positive")
+	}
+	if cfg.OutboxRelayBatchSize <= 0 {
+		return Config{}, fmt.Errorf("NEXO_OUTBOX_RELAY_BATCH_SIZE must be positive")
 	}
 	return cfg, nil
 }

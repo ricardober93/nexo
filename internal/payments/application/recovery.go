@@ -442,6 +442,7 @@ func (s *RecoveryService) settle(ctx context.Context, rec IdempotencyRecord, pay
 		ids:         s.ids,
 		ledger:      s.ledger,
 		fees:        s.fees,
+		events:      s.events,
 	}, s.clock.Now(), rec.TenantID, payment.ID, op.AttemptID, recoveryReasonPrefix(op.Type), result, apply, completion)
 }
 

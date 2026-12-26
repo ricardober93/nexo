@@ -598,6 +598,7 @@ func (s *PaymentService) settlementDeps() settlementDeps {
 		ids:         s.ids,
 		ledger:      s.ledger,
 		fees:        s.fees,
+		events:      s.events,
 	}
 }
 

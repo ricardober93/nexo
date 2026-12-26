@@ -57,6 +57,11 @@ func newPaymentServiceForTestWithGateway(t *testing.T, gateway providers.Gateway
 
 func newPaymentServiceForTestConfig(t *testing.T, gateway providers.Gateway, feeBPS, feeFixed int64) *paymentapplication.PaymentService {
 	t.Helper()
+	return newPaymentServiceForTestWithEvents(t, gateway, feeBPS, feeFixed, nil)
+}
+
+func newPaymentServiceForTestWithEvents(t *testing.T, gateway providers.Gateway, feeBPS, feeFixed int64, events paymentapplication.EventPublisher) *paymentapplication.PaymentService {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	pool, err := pgxpool.New(ctx, dbURL)
@@ -79,6 +84,9 @@ func newPaymentServiceForTestConfig(t *testing.T, gateway providers.Gateway, fee
 	if err != nil {
 		t.Fatalf("NewFeeSchedule() unexpected error = %v", err)
 	}
+	if events == nil {
+		events = outbox.NewPublisher(pool)
+	}
 	svc, err := paymentapplication.NewPaymentService(paymentapplication.Dependencies{
 		Payments:           paymentpostgres.NewPaymentRepository(pool),
 		Attempts:           paymentpostgres.NewAttemptRepository(pool),
@@ -92,7 +100,7 @@ func newPaymentServiceForTestConfig(t *testing.T, gateway providers.Gateway, fee
 		Idempotency:        paymentpostgres.NewIdempotencyStore(pool),
 		ProviderOperations: paymentpostgres.NewProviderOperationRepository(pool),
 		Refunds:            paymentpostgres.NewRefundRepository(pool),
-		Events:             outbox.NewPublisher(pool),
+		Events:             events,
 		Presenter:          paymenthttp.Presenter{},
 		Ledger:             ledgerService,
 		Fees:               fees,

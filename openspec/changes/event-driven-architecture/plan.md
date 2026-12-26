@@ -9,6 +9,13 @@ created_by:
     name: "DeepSeek V4.1 Flash"
     version: "1214"
     reasoning_effort: "high"
+implemented_by:
+  tool: "OpenCode"
+  model:
+    name: "DeepSeek V4.1 Flash"
+    version: "1214"
+    reasoning_effort: "high"
+last_implementation_at: "2026-12-26T01:09:57Z"
 ---
 
 # Arquitectura dirigida por eventos
@@ -64,13 +71,13 @@ func (r *Relay) Run(ctx context.Context) error // lotes con FOR UPDATE SKIP LOCK
 
 - `tests/integration/outbox_relay_test.go` (Testcontainers con PostgreSQL y Kafka): el evento se confirma en la misma transaccion que el pago y desaparece si la transaccion se revierte; con Kafka detenido los eventos quedan en el outbox y se publican al volver; el relay caido tras publicar reenvia y el evento llega duplicado a proposito; dos eventos del mismo pago llegan en orden a la misma particion.
 
-- [ ] Crear la migracion `platform_outbox` con los indices del relay y el contrato inicial `contracts/asyncapi/nexo.yaml`.
-- [ ] Implementar el puerto `EventPublisher` y su adaptador de outbox en `internal/platform/outbox`.
-- [ ] Publicar los eventos de pagos dentro de las transacciones existentes de `PaymentService` y `RecoveryService`.
-- [ ] Implementar el relay con lotes, reintentos con backoff, particion por `aggregate_id` y marcas de publicacion.
-- [ ] Conectar el relay en `cmd/worker` y anadir Kafka a `compose.yaml`.
-- [ ] Escribir las pruebas de integracion de atomicidad, Kafka caido, reenvio y orden por pago con Testcontainers.
-- [ ] Verificar typecheck, lint y todas las suites de pruebas con los comandos de verificacion del proyecto, y comprobar el comportamiento de la fase en la app en ejecucion. Corregir los problemas si los hay.
+- [x] Crear la migracion `platform_outbox` con los indices del relay y el contrato inicial `contracts/asyncapi/nexo.yaml`.
+- [x] Implementar el puerto `EventPublisher` y su adaptador de outbox en `internal/platform/outbox`.
+- [x] Publicar los eventos de pagos dentro de las transacciones existentes de `PaymentService` y `RecoveryService`.
+- [x] Implementar el relay con lotes, reintentos con backoff, particion por `aggregate_id` y marcas de publicacion.
+- [x] Conectar el relay en `cmd/worker` y anadir Kafka a `compose.yaml`.
+- [x] Escribir las pruebas de integracion de atomicidad, Kafka caido, reenvio y orden por pago con Testcontainers.
+- [x] Verificar typecheck, lint y todas las suites de pruebas con los comandos de verificacion del proyecto, y comprobar el comportamiento de la fase en la app en ejecucion. Corregir los problemas si los hay.
 
 ### Phase 2: Inbox, consumidores, replay y DLQ
 
@@ -111,6 +118,6 @@ func (c *Consumer) Consume(ctx context.Context, topic string, handler Handler) e
 
 ## Next step
 
-Run `/openspec-apply-change` to implement the first phase.
+Run `/openspec-apply-change` to implement the next phase: Phase 2 (Inbox, consumidores, replay y DLQ).
 
 Si Kafka se toma un cafe, el outbox guarda la cola y nadie pierde su evento. 🐢 💨

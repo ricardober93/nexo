@@ -15,6 +15,28 @@ services:
       timeout: 3s
       retries: 20
 
+  kafka:
+    image: redpandadata/redpanda:v24.2.7
+    command:
+      - redpanda
+      - start
+      - --overprovisioned
+      - --smp
+      - "1"
+      - --memory
+      - 512M
+      - --reserve-memory
+      - 0M
+      - --node-id
+      - "0"
+      - --check=false
+      - --kafka-addr
+      - PLAINTEXT://0.0.0.0:9092
+      - --advertise-kafka-addr
+      - PLAINTEXT://kafka:9092
+    ports:
+      - "${NEXO_KAFKA_PORT:-9092}:9092"
+
   provider-alpha:
     build: .
     image: nexo:local
@@ -92,6 +114,8 @@ services:
       NEXO_DATABASE_URL: postgres://nexo:nexo@postgres:5432/nexo?sslmode=disable
       NEXO_AUTO_MIGRATE: "false"
       NEXO_DEFAULT_PROVIDER_ID: "alpha-pay"
+      NEXO_KAFKA_BROKERS: "kafka:9092"
+      NEXO_OUTBOX_RELAY_INTERVAL_MS: "500"
       NEXO_PROVIDERS: >-
         [{"id":"alpha-pay","base_url":"http://provider-alpha:8081","timeout_ms":5000,"capabilities":{"currencies":["EUR","USD"],"operations":["AUTHORIZE","CAPTURE","CANCEL","REFUND"],"min_amount_minor":1,"max_amount_minor":1000000000000}},
         {"id":"beta-pay","base_url":"http://provider-beta:8081","timeout_ms":5000,"capabilities":{"currencies":["EUR","USD"],"operations":["AUTHORIZE","CAPTURE","CANCEL","REFUND"],"min_amount_minor":1,"max_amount_minor":1000000000000}},
@@ -106,6 +130,8 @@ services:
       provider-beta:
         condition: service_started
       provider-gamma:
+        condition: service_started
+      kafka:
         condition: service_started
 
 volumes:

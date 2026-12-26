@@ -2,6 +2,7 @@ package application
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -31,6 +32,7 @@ type settlementDeps struct {
 	ids         IDGenerator
 	ledger      LedgerPoster
 	fees        CaptureFeeSchedule
+	events      EventPublisher
 }
 
 // settleAttempt records the provider outcome of an attempt and the resulting
@@ -94,6 +96,11 @@ func settleAttemptTx(
 				return err
 			}
 		}
+		if payment.Status != from {
+			if err := publishPaymentEvent(ctx, deps, tenantID, payment, attempt, result); err != nil {
+				return err
+			}
+		}
 		if completion != nil {
 			response, err := completion.presenter(payment)
 			if err != nil {
@@ -138,6 +145,68 @@ func postCaptureLedger(ctx context.Context, deps settlementDeps, tenantID string
 		return fmt.Errorf("record capture ledger entry: %w", err)
 	}
 	return nil
+}
+
+func publishPaymentEvent(
+	ctx context.Context,
+	deps settlementDeps,
+	tenantID string,
+	payment domain.PaymentIntent,
+	attempt domain.PaymentAttempt,
+	result domain.AttemptResult,
+) error {
+	if deps.events == nil {
+		return nil
+	}
+	var eventType string
+	switch payment.Status {
+	case domain.PaymentAuthorized:
+		eventType = "payment.authorized.v1"
+	case domain.PaymentCaptured:
+		eventType = "payment.captured.v1"
+	case domain.PaymentFailed:
+		eventType = "payment.failed.v1"
+	case domain.PaymentCanceled:
+		eventType = "payment.canceled.v1"
+	default:
+		return nil
+	}
+	providerReference := result.ProviderReference
+	if providerReference == "" {
+		providerReference = attempt.ProviderReference
+	}
+	payload, err := json.Marshal(struct {
+		PaymentID         string       `json:"payment_id"`
+		MerchantID        string       `json:"merchant_id"`
+		Status            string       `json:"status"`
+		Amount            moneyPayload `json:"amount"`
+		CapturedAmount    moneyPayload `json:"captured_amount"`
+		ProviderID        string       `json:"provider_id"`
+		ProviderReference string       `json:"provider_reference,omitempty"`
+		Reference         string       `json:"reference,omitempty"`
+	}{
+		PaymentID:         payment.ID,
+		MerchantID:        payment.MerchantID,
+		Status:            string(payment.Status),
+		Amount:            moneyPayload{MinorUnits: payment.Amount.MinorUnits, Currency: string(payment.Amount.Currency)},
+		CapturedAmount:    moneyPayload{MinorUnits: payment.CapturedAmount.MinorUnits, Currency: string(payment.CapturedAmount.Currency)},
+		ProviderID:        attempt.ProviderID,
+		ProviderReference: providerReference,
+		Reference:         payment.Reference,
+	})
+	if err != nil {
+		return fmt.Errorf("encode payment event: %w", err)
+	}
+	return deps.events.Publish(ctx, Event{
+		ID:            deps.ids.NewID("evt"),
+		TenantID:      tenantID,
+		AggregateType: "payment",
+		AggregateID:   payment.ID,
+		Type:          eventType,
+		Version:       "v1",
+		Payload:       payload,
+		OccurredAt:    payment.UpdatedAt,
+	})
 }
 
 func applyAttemptResult(op domain.AttemptOperation, attemptID string) func(p *domain.PaymentIntent, r domain.AttemptResult, now time.Time) error {

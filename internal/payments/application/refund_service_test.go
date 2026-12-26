@@ -85,11 +85,11 @@ func TestRefundPaymentSuccessReplayAndLedgerEvent(t *testing.T) {
 		ledgerCmd.AlreadyRefundedAmount.MinorUnits != 0 || ledgerCmd.AlreadyReversedFee.MinorUnits != 0 {
 		t.Fatalf("ledger refund amounts = %+v", ledgerCmd)
 	}
-	if len(h.events.events) != 1 || h.events.events[0].Type != "payment.partially_refunded.v1" {
-		t.Fatalf("events = %+v", h.events.events)
+	if len(refundEvents(h)) != 1 || refundEvents(h)[0].Type != "payment.partially_refunded.v1" {
+		t.Fatalf("events = %+v", refundEvents(h))
 	}
 	var payload map[string]any
-	if err := json.Unmarshal(h.events.events[0].Payload, &payload); err != nil {
+	if err := json.Unmarshal(refundEvents(h)[0].Payload, &payload); err != nil {
 		t.Fatalf("decode event payload: %v", err)
 	}
 	if payload["refund_id"] != refund.ID || payload["payment_id"] != p.ID || payload["status"] != "PARTIALLY_REFUNDED" {
@@ -103,8 +103,8 @@ func TestRefundPaymentSuccessReplayAndLedgerEvent(t *testing.T) {
 	if replay.ID != refund.ID {
 		t.Fatalf("replay refund id = %s, want %s", replay.ID, refund.ID)
 	}
-	if len(h.gateway.refundCalls) != 1 || len(h.ledger.refundCalls) != 1 || len(h.events.events) != 1 {
-		t.Fatalf("replay duplicated side effects: provider=%d ledger=%d events=%d", len(h.gateway.refundCalls), len(h.ledger.refundCalls), len(h.events.events))
+	if len(h.gateway.refundCalls) != 1 || len(h.ledger.refundCalls) != 1 || len(refundEvents(h)) != 1 {
+		t.Fatalf("replay duplicated side effects: provider=%d ledger=%d events=%d", len(h.gateway.refundCalls), len(h.ledger.refundCalls), len(refundEvents(h)))
 	}
 
 	conflict := cmd
@@ -127,8 +127,8 @@ func TestRefundPaymentSuccessReplayAndLedgerEvent(t *testing.T) {
 	if secondLedger.AlreadyRefundedAmount.MinorUnits != 25000 || secondLedger.AlreadyReversedFee.MinorUnits != 750 {
 		t.Fatalf("second ledger context = %+v", secondLedger)
 	}
-	if len(h.events.events) != 2 || h.events.events[1].Type != "payment.refunded.v1" {
-		t.Fatalf("events after full refund = %+v", h.events.events)
+	if len(refundEvents(h)) != 2 || refundEvents(h)[1].Type != "payment.refunded.v1" {
+		t.Fatalf("events after full refund = %+v", refundEvents(h))
 	}
 	payment, err = h.service.GetPayment(context.Background(), "ten_1", p.ID)
 	if err != nil {
@@ -186,8 +186,8 @@ func TestRefundPaymentDefinitiveFailureReleasesReservation(t *testing.T) {
 	if payment.Status != domain.PaymentCaptured || payment.RefundedAmount.MinorUnits != 0 || payment.RefundedReservedAmount.MinorUnits != 0 {
 		t.Fatalf("payment after failed refund = %+v", payment)
 	}
-	if len(h.ledger.refundCalls) != 0 || len(h.events.events) != 0 {
-		t.Fatalf("failed refund produced ledger/events: %d/%d", len(h.ledger.refundCalls), len(h.events.events))
+	if len(h.ledger.refundCalls) != 0 || len(refundEvents(h)) != 0 {
+		t.Fatalf("failed refund produced ledger/events: %d/%d", len(h.ledger.refundCalls), len(refundEvents(h)))
 	}
 
 	// The released amount is available again for a full refund.
@@ -222,8 +222,8 @@ func TestRefundPaymentUnknownKeepsReservation(t *testing.T) {
 	if payment.Status != domain.PaymentCaptured || payment.RefundedAmount.MinorUnits != 0 || payment.RefundedReservedAmount.MinorUnits != 40000 {
 		t.Fatalf("payment after UNKNOWN refund = %+v", payment)
 	}
-	if len(h.ledger.refundCalls) != 0 || len(h.events.events) != 0 {
-		t.Fatalf("UNKNOWN refund produced ledger/events: %d/%d", len(h.ledger.refundCalls), len(h.events.events))
+	if len(h.ledger.refundCalls) != 0 || len(refundEvents(h)) != 0 {
+		t.Fatalf("UNKNOWN refund produced ledger/events: %d/%d", len(h.ledger.refundCalls), len(refundEvents(h)))
 	}
 
 	if _, err := h.service.RefundPayment(context.Background(), refundCommand(t, p.ID, "refund-too-much", 70000)); !errors.Is(err, ErrRefundConflict) {
@@ -274,4 +274,14 @@ func TestRefundPaymentRejectsNonCapturedAndExcess(t *testing.T) {
 	}); !errors.Is(err, domain.ErrCurrencyMismatch) {
 		t.Fatalf("wrong currency refund error = %v, want %v", err, domain.ErrCurrencyMismatch)
 	}
+}
+
+func refundEvents(h *harness) []Event {
+	out := make([]Event, 0)
+	for _, event := range h.events.events {
+		if event.Type == "payment.partially_refunded.v1" || event.Type == "payment.refunded.v1" {
+			out = append(out, event)
+		}
+	}
+	return out
 }
