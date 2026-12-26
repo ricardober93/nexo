@@ -235,6 +235,60 @@ func TestReconciliationAutoFailsUnknownWhenExternalAbsent(t *testing.T) {
 	}
 }
 
+func TestReconciliationRunFailsWhenAutoResolutionFails(t *testing.T) {
+	tenantID := uniqueTenantID(t)
+	api, sim, providerID := startProviderAPI(t, tenantID)
+	merchantID := seedTenant(t, tenantID)
+	from := time.Now().UTC()
+	to := from.Add(time.Hour)
+
+	sim.setFault(t, providerID, map[string]any{
+		"operation": "AUTHORIZE",
+		"mode":      "DROP_RESPONSE",
+		"remaining": 1,
+	})
+	payment := createPayment(t, api, merchantID, 30000, "EUR", "order-recon-auto-failure")
+	authResp := api.doIdempotent(http.MethodPost, "/v1/payments/"+payment.ID+"/authorize", nil, newKey("recon-auto-failure"))
+	if authResp.Status != http.StatusAccepted {
+		t.Fatalf("authorize status = %d, want 202 body=%s", authResp.Status, authResp.Body)
+	}
+	// Force the latest attempt operation to disagree with the provider
+	// operation evidence so the evidence resolver rejects it.
+	if err := execSQLErr(t, `UPDATE payments_attempts SET operation = 'CANCEL' WHERE tenant_id = $1 AND payment_id = $2`, tenantID, payment.ID); err != nil {
+		t.Fatalf("corrupt attempt operation: %v", err)
+	}
+
+	worker := startWorker(t,
+		"NEXO_PROVIDERS="+providersConfigJSON(providerID, sim.baseURL),
+		"NEXO_DEFAULT_PROVIDER_ID="+providerID,
+		"NEXO_RECOVERY_INTERVAL_MS=60000",
+		"NEXO_RECONCILIATION_INTERVAL_MS=50",
+		"NEXO_RECONCILIATION_BATCH_SIZE=10",
+	)
+	startResp := startReconciliationRun(t, api, providerID, from, to)
+	if startResp.Status != http.StatusAccepted {
+		t.Fatalf("start run status = %d body=%s", startResp.Status, startResp.Body)
+	}
+	run := decodeReconciliationRun(t, startResp)
+	waitFor(t, 10*time.Second, "auto resolution failure run failed", func() bool {
+		return scalarString(t, `SELECT status FROM reconciliation_runs WHERE tenant_id = $1 AND id = $2`, tenantID, run.ID) == "FAILED"
+	})
+	getResp := api.do(http.MethodGet, "/v1/reconciliation/runs/"+run.ID, nil)
+	if getResp.Status != http.StatusOK {
+		t.Fatalf("get failed run status = %d", getResp.Status)
+	}
+	failed := decodeReconciliationRun(t, getResp)
+	if failed.Status != "FAILED" || failed.Error == "" {
+		t.Fatalf("failed run = %+v, want FAILED with error", failed)
+	}
+	if got := scalarInt(t, `SELECT count(*) FROM reconciliation_discrepancies WHERE tenant_id = $1 AND run_id = $2`, tenantID, run.ID); got != 0 {
+		t.Fatalf("discrepancies persisted after failed resolution = %d, want 0", got)
+	}
+	if err := worker.stop(); err != nil {
+		t.Fatalf("worker graceful stop error = %v", err)
+	}
+}
+
 func TestReconciliationManualResolutionRBACAndAudit(t *testing.T) {
 	tenantID := uniqueTenantID(t)
 	api, sim, providerID := startProviderAPI(t, tenantID)
@@ -292,8 +346,8 @@ func TestReconciliationManualResolutionRBACAndAudit(t *testing.T) {
 	if resolved.Status != "RESOLVED_MANUAL" || resolved.ResolvedBy != "operator-1" || resolved.Reason != "confirmed with provider statement" || resolved.Resolution != "WRITTEN_OFF" {
 		t.Fatalf("resolved discrepancy = %+v", resolved)
 	}
-	if got := scalarInt(t, `SELECT count(*) FROM identity_audit_records WHERE tenant_id = $1 AND resource_id = $2 AND action = 'reconciliation.discrepancy.resolved' AND actor = 'operator-1'`, tenantID, discrepancyID); got != 1 {
-		t.Fatalf("audit records = %d, want 1", got)
+	if got := scalarInt(t, `SELECT count(*) FROM identity_audit_records WHERE tenant_id = $1 AND resource_id = $2 AND action = 'reconciliation.discrepancy.resolved' AND actor = 'operator-1' AND metadata->>'resolution' = 'WRITTEN_OFF' AND metadata->>'reason' = 'confirmed with provider statement'`, tenantID, discrepancyID); got != 1 {
+		t.Fatalf("audit records with resolution metadata = %d, want 1", got)
 	}
 	// Resolving an already resolved discrepancy conflicts.
 	againResp := api.doRequest(http.MethodPost, "/v1/reconciliation/discrepancies/"+discrepancyID+"/resolve", map[string]any{

@@ -37,6 +37,7 @@ func NewHandler(service *application.ReconciliationService, logger *slog.Logger,
 // Register adds reconciliation routes to the router.
 func (h *Handler) Register(r chi.Router) {
 	r.Post("/reconciliation/runs", h.startRun)
+	r.Get("/reconciliation/runs", h.listRuns)
 	r.Get("/reconciliation/runs/{id}", h.getRun)
 	r.Get("/reconciliation/discrepancies", h.listDiscrepancies)
 	r.Post("/reconciliation/discrepancies/{id}/resolve", h.resolveDiscrepancy)
@@ -87,6 +88,52 @@ type discrepancyResponse struct {
 type discrepanciesPageResponse struct {
 	Data       []discrepancyResponse `json:"data"`
 	NextCursor string                `json:"next_cursor,omitempty"`
+}
+
+type runsPageResponse struct {
+	Data       []runResponse `json:"data"`
+	NextCursor string        `json:"next_cursor,omitempty"`
+}
+
+func (h *Handler) listRuns(w http.ResponseWriter, r *http.Request) {
+	principal, ok := auth.PrincipalFrom(r.Context())
+	if !ok {
+		writeProblem(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "Unauthorized", "authentication is required")
+		return
+	}
+	if !h.authorize(w, r, identitydomain.ScopeReconciliationRead) {
+		return
+	}
+	limit, ok := parseLimit(w, r)
+	if !ok {
+		return
+	}
+	from, ok := parseTimeQuery(w, r, "from")
+	if !ok {
+		return
+	}
+	to, ok := parseTimeQuery(w, r, "to")
+	if !ok {
+		return
+	}
+	page, err := h.service.ListRuns(r.Context(), application.ListRunsQuery{
+		TenantID:   principal.TenantID,
+		ProviderID: r.URL.Query().Get("provider_id"),
+		Status:     r.URL.Query().Get("status"),
+		From:       from,
+		To:         to,
+		Cursor:     r.URL.Query().Get("cursor"),
+		Limit:      limit,
+	})
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	data := make([]runResponse, 0, len(page.Data))
+	for _, run := range page.Data {
+		data = append(data, toRunResponse(run))
+	}
+	writeJSON(w, http.StatusOK, runsPageResponse{Data: data, NextCursor: page.NextCursor})
 }
 
 func (h *Handler) startRun(w http.ResponseWriter, r *http.Request) {
@@ -143,14 +190,17 @@ func (h *Handler) listDiscrepancies(w http.ResponseWriter, r *http.Request) {
 	if !h.authorize(w, r, identitydomain.ScopeReconciliationRead) {
 		return
 	}
-	limit := 0
-	if raw := r.URL.Query().Get("limit"); raw != "" {
-		parsed, err := strconv.Atoi(raw)
-		if err != nil || parsed < 1 || parsed > 100 {
-			writeProblem(w, r, http.StatusBadRequest, "INVALID_REQUEST", "Invalid request", "limit must be an integer between 1 and 100")
-			return
-		}
-		limit = parsed
+	limit, ok := parseLimit(w, r)
+	if !ok {
+		return
+	}
+	from, ok := parseTimeQuery(w, r, "from")
+	if !ok {
+		return
+	}
+	to, ok := parseTimeQuery(w, r, "to")
+	if !ok {
+		return
 	}
 	page, err := h.service.ListDiscrepancies(r.Context(), application.ListDiscrepanciesQuery{
 		TenantID:   principal.TenantID,
@@ -158,6 +208,8 @@ func (h *Handler) listDiscrepancies(w http.ResponseWriter, r *http.Request) {
 		ProviderID: r.URL.Query().Get("provider_id"),
 		Type:       r.URL.Query().Get("type"),
 		Status:     r.URL.Query().Get("status"),
+		From:       from,
+		To:         to,
 		Cursor:     r.URL.Query().Get("cursor"),
 		Limit:      limit,
 	})
@@ -198,6 +250,33 @@ func (h *Handler) resolveDiscrepancy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, toDiscrepancyResponse(discrepancy))
+}
+
+func parseLimit(w http.ResponseWriter, r *http.Request) (int, bool) {
+	raw := r.URL.Query().Get("limit")
+	if raw == "" {
+		return 0, true
+	}
+	parsed, err := strconv.Atoi(raw)
+	if err != nil || parsed < 1 || parsed > 100 {
+		writeProblem(w, r, http.StatusBadRequest, "INVALID_REQUEST", "Invalid request", "limit must be an integer between 1 and 100")
+		return 0, false
+	}
+	return parsed, true
+}
+
+func parseTimeQuery(w http.ResponseWriter, r *http.Request, name string) (*time.Time, bool) {
+	raw := r.URL.Query().Get(name)
+	if raw == "" {
+		return nil, true
+	}
+	parsed, err := time.Parse(time.RFC3339Nano, raw)
+	if err != nil {
+		writeProblem(w, r, http.StatusBadRequest, "INVALID_REQUEST", "Invalid request", name+" must be an RFC3339 timestamp")
+		return nil, false
+	}
+	utc := parsed.UTC()
+	return &utc, true
 }
 
 func (h *Handler) authorize(w http.ResponseWriter, r *http.Request, scope identitydomain.Scope) bool {

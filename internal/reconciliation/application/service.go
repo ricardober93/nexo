@@ -114,6 +114,63 @@ func (s *ReconciliationService) GetRun(ctx context.Context, tenantID, runID stri
 	return run, nil
 }
 
+// ListRunsQuery filters a page of reconciliation runs.
+type ListRunsQuery struct {
+	TenantID   string
+	ProviderID string
+	Status     string
+	From       *time.Time
+	To         *time.Time
+	Cursor     string
+	Limit      int
+}
+
+// ListRuns returns a filtered, tenant-scoped page of runs.
+func (s *ReconciliationService) ListRuns(ctx context.Context, q ListRunsQuery) (Page[domain.Run], error) {
+	if q.TenantID == "" {
+		return Page[domain.Run]{}, fmt.Errorf("%w: tenant is required", domain.ErrInvalidArgument)
+	}
+	limit := q.Limit
+	if limit <= 0 {
+		limit = defaultPageLimit
+	}
+	if limit > maxPageLimit {
+		limit = maxPageLimit
+	}
+	var after *RunCursor
+	if q.Cursor != "" {
+		cursor, err := decodeRunCursor(q.Cursor)
+		if err != nil {
+			return Page[domain.Run]{}, err
+		}
+		after = &cursor
+	}
+	var rows []domain.Run
+	err := s.uow.WithinTenantTx(ctx, q.TenantID, func(ctx context.Context) error {
+		var listErr error
+		rows, listErr = s.runs.ListRuns(ctx, q.TenantID, RunFilter{
+			ProviderID: q.ProviderID,
+			Status:     strings.ToUpper(strings.TrimSpace(q.Status)),
+			From:       q.From,
+			To:         q.To,
+		}, after, limit+1)
+		return listErr
+	})
+	if err != nil {
+		return Page[domain.Run]{}, err
+	}
+	page := Page[domain.Run]{Data: rows}
+	if len(rows) > limit {
+		page.Data = rows[:limit]
+		last := page.Data[len(page.Data)-1]
+		page.NextCursor = encodeRunCursor(RunCursor{CreatedAt: last.CreatedAt, ID: last.ID})
+	}
+	if page.Data == nil {
+		page.Data = []domain.Run{}
+	}
+	return page, nil
+}
+
 // ListDiscrepanciesQuery filters a page of discrepancies.
 type ListDiscrepanciesQuery struct {
 	TenantID   string
@@ -121,6 +178,8 @@ type ListDiscrepanciesQuery struct {
 	ProviderID string
 	Type       string
 	Status     string
+	From       *time.Time
+	To         *time.Time
 	Cursor     string
 	Limit      int
 }
@@ -153,6 +212,8 @@ func (s *ReconciliationService) ListDiscrepancies(ctx context.Context, q ListDis
 			ProviderID: q.ProviderID,
 			Type:       strings.ToUpper(strings.TrimSpace(q.Type)),
 			Status:     strings.ToUpper(strings.TrimSpace(q.Status)),
+			From:       q.From,
+			To:         q.To,
 		}, after, limit+1)
 		return listErr
 	})
@@ -248,7 +309,7 @@ func (s *ReconciliationService) execute(ctx context.Context, run domain.Run) err
 	}
 
 	now := s.clock.Now().UTC()
-	return s.uow.WithinTenantTx(ctx, run.TenantID, func(ctx context.Context) error {
+	err = s.uow.WithinTenantTx(ctx, run.TenantID, func(ctx context.Context) error {
 		if err := s.externalOps.SaveExternalOperations(ctx, run.TenantID, run.ID, external); err != nil {
 			return err
 		}
@@ -277,6 +338,11 @@ func (s *ReconciliationService) execute(ctx context.Context, run domain.Run) err
 		run.FinishedAt = &now
 		return s.runs.UpdateRun(ctx, run)
 	})
+	if err != nil {
+		s.failRun(ctx, run, fmt.Sprintf("reconcile run: %v", err))
+		return fmt.Errorf("reconcile run: %w", err)
+	}
+	return nil
 }
 
 func (s *ReconciliationService) autoResolve(
@@ -298,7 +364,7 @@ func (s *ReconciliationService) autoResolve(
 			continue
 		}
 		if err := s.resolver.ResolveFromEvidence(ctx, cmd); err != nil {
-			continue
+			return fmt.Errorf("resolve discrepancy %s from evidence: %w", discrepancy.ID, err)
 		}
 		open, err := s.discrepancies.GetOpenDiscrepancy(ctx, run.TenantID, discrepancy.ProviderID, discrepancy.ExternalRef, string(discrepancy.Type))
 		if err != nil {
@@ -471,7 +537,7 @@ func (s *ReconciliationService) ResolveDiscrepancy(ctx context.Context, cmd Reso
 		if err := s.discrepancies.UpdateDiscrepancy(ctx, discrepancy); err != nil {
 			return err
 		}
-		if err := s.audit.Record(ctx, cmd.TenantID, actor, "reconciliation.discrepancy.resolved", "reconciliation_discrepancy", discrepancy.ID, reason); err != nil {
+		if err := s.audit.Record(ctx, cmd.TenantID, actor, "reconciliation.discrepancy.resolved", "reconciliation_discrepancy", discrepancy.ID, resolution, reason); err != nil {
 			return err
 		}
 		resolved = discrepancy
@@ -499,17 +565,43 @@ func encodeCursor(c DiscrepancyCursor) string {
 }
 
 func decodeCursor(raw string) (DiscrepancyCursor, error) {
+	cursor, err := decodeRawCursor(raw)
+	if err != nil {
+		return DiscrepancyCursor{}, err
+	}
+	return DiscrepancyCursor(cursor), nil
+}
+
+func encodeRunCursor(c RunCursor) string {
+	raw := c.CreatedAt.UTC().Format(time.RFC3339Nano) + "|" + c.ID
+	return base64.RawURLEncoding.EncodeToString([]byte(raw))
+}
+
+func decodeRunCursor(raw string) (RunCursor, error) {
+	cursor, err := decodeRawCursor(raw)
+	if err != nil {
+		return RunCursor{}, err
+	}
+	return RunCursor(cursor), nil
+}
+
+type rawCursor struct {
+	CreatedAt time.Time
+	ID        string
+}
+
+func decodeRawCursor(raw string) (rawCursor, error) {
 	decoded, err := base64.RawURLEncoding.DecodeString(raw)
 	if err != nil {
-		return DiscrepancyCursor{}, ErrInvalidCursor
+		return rawCursor{}, ErrInvalidCursor
 	}
 	parts := strings.SplitN(string(decoded), "|", 2)
 	if len(parts) != 2 || parts[1] == "" {
-		return DiscrepancyCursor{}, ErrInvalidCursor
+		return rawCursor{}, ErrInvalidCursor
 	}
 	ts, err := time.Parse(time.RFC3339Nano, parts[0])
 	if err != nil {
-		return DiscrepancyCursor{}, ErrInvalidCursor
+		return rawCursor{}, ErrInvalidCursor
 	}
-	return DiscrepancyCursor{CreatedAt: ts.UTC(), ID: parts[1]}, nil
+	return rawCursor{CreatedAt: ts.UTC(), ID: parts[1]}, nil
 }

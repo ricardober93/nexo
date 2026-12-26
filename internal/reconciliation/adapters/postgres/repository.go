@@ -114,6 +114,35 @@ func (r *Repository) ClaimPendingRuns(ctx context.Context, limit int, now time.T
 	return out, nil
 }
 
+// ListRuns returns a filtered page of runs.
+func (r *Repository) ListRuns(ctx context.Context, tenantID string, filter application.RunFilter, after *application.RunCursor, limit int) ([]domain.Run, error) {
+	if err := postgres.RequireTenant(tenantID); err != nil {
+		return nil, err
+	}
+	params := reconciliationstore.ListReconciliationRunsParams{
+		TenantID:   tenantID,
+		ProviderID: filter.ProviderID,
+		Status:     filter.Status,
+		FromTs:     filter.From,
+		ToTs:       filter.To,
+		Limit:      int32(limit),
+	}
+	if after != nil {
+		at := after.CreatedAt.UTC()
+		params.CursorAt = &at
+		params.CursorID = pgtype.Text{String: after.ID, Valid: true}
+	}
+	rows, err := r.queries(ctx).ListReconciliationRuns(ctx, params)
+	if err != nil {
+		return nil, fmt.Errorf("list reconciliation runs: %w", err)
+	}
+	out := make([]domain.Run, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, toDomainRun(row))
+	}
+	return out, nil
+}
+
 // SaveExternalOperations replaces the provider statement snapshot of a run.
 func (r *Repository) SaveExternalOperations(ctx context.Context, tenantID, runID string, ops []domain.ExternalOperation) error {
 	if err := postgres.RequireTenant(tenantID); err != nil {
@@ -186,6 +215,8 @@ func (r *Repository) ListDiscrepancies(ctx context.Context, tenantID string, fil
 		ProviderID: filter.ProviderID,
 		Type:       filter.Type,
 		Status:     filter.Status,
+		FromTs:     filter.From,
+		ToTs:       filter.To,
 		Limit:      int32(limit),
 	}
 	if after != nil {

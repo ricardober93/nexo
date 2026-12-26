@@ -40,6 +40,19 @@ WHERE r.tenant_id = pending.tenant_id AND r.id = pending.id
 RETURNING r.id, r.tenant_id, r.provider_id, r.period_start, r.period_end, r.status,
           r.checked, r.matched, r.discrepancy_count, r.error, r.created_at, r.started_at, r.finished_at;
 
+-- name: ListReconciliationRuns :many
+SELECT id, tenant_id, provider_id, period_start, period_end, status,
+       checked, matched, discrepancy_count, error, created_at, started_at, finished_at
+FROM reconciliation_runs
+WHERE tenant_id = $1
+  AND (sqlc.arg('provider_id')::text = '' OR provider_id = sqlc.arg('provider_id'))
+  AND (sqlc.arg('status')::text = '' OR status = sqlc.arg('status'))
+  AND (sqlc.narg('from_ts')::timestamptz IS NULL OR created_at >= sqlc.narg('from_ts')::timestamptz)
+  AND (sqlc.narg('to_ts')::timestamptz IS NULL OR created_at < sqlc.narg('to_ts')::timestamptz)
+  AND (sqlc.narg('cursor_at')::timestamptz IS NULL OR (created_at, id) > (sqlc.narg('cursor_at')::timestamptz, sqlc.narg('cursor_id')::text))
+ORDER BY created_at ASC, id ASC
+LIMIT sqlc.arg('limit');
+
 -- name: DeleteExternalOperationsForRun :exec
 DELETE FROM reconciliation_external_operations
 WHERE tenant_id = $1 AND run_id = $2;
@@ -92,6 +105,8 @@ WHERE tenant_id = $1
   AND (sqlc.arg('provider_id')::text = '' OR provider_id = sqlc.arg('provider_id'))
   AND (sqlc.arg('type')::text = '' OR type = sqlc.arg('type'))
   AND (sqlc.arg('status')::text = '' OR status = sqlc.arg('status'))
+  AND (sqlc.narg('from_ts')::timestamptz IS NULL OR created_at >= sqlc.narg('from_ts')::timestamptz)
+  AND (sqlc.narg('to_ts')::timestamptz IS NULL OR created_at < sqlc.narg('to_ts')::timestamptz)
   AND (sqlc.narg('cursor_at')::timestamptz IS NULL OR (created_at, id) > (sqlc.narg('cursor_at')::timestamptz, sqlc.narg('cursor_id')::text))
 ORDER BY created_at ASC, id ASC
 LIMIT sqlc.arg('limit');

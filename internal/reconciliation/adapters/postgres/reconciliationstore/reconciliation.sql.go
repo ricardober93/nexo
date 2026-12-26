@@ -334,9 +334,11 @@ WHERE tenant_id = $1
   AND ($3::text = '' OR provider_id = $3)
   AND ($4::text = '' OR type = $4)
   AND ($5::text = '' OR status = $5)
-  AND ($6::timestamptz IS NULL OR (created_at, id) > ($6::timestamptz, $7::text))
+  AND ($6::timestamptz IS NULL OR created_at >= $6::timestamptz)
+  AND ($7::timestamptz IS NULL OR created_at < $7::timestamptz)
+  AND ($8::timestamptz IS NULL OR (created_at, id) > ($8::timestamptz, $9::text))
 ORDER BY created_at ASC, id ASC
-LIMIT $8
+LIMIT $10
 `
 
 type ListReconciliationDiscrepanciesParams struct {
@@ -345,6 +347,8 @@ type ListReconciliationDiscrepanciesParams struct {
 	ProviderID string
 	Type       string
 	Status     string
+	FromTs     *time.Time
+	ToTs       *time.Time
 	CursorAt   *time.Time
 	CursorID   pgtype.Text
 	Limit      int32
@@ -357,6 +361,8 @@ func (q *Queries) ListReconciliationDiscrepancies(ctx context.Context, arg ListR
 		arg.ProviderID,
 		arg.Type,
 		arg.Status,
+		arg.FromTs,
+		arg.ToTs,
 		arg.CursorAt,
 		arg.CursorID,
 		arg.Limit,
@@ -383,6 +389,74 @@ func (q *Queries) ListReconciliationDiscrepancies(ctx context.Context, arg ListR
 			&i.Reason,
 			&i.CreatedAt,
 			&i.ResolvedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listReconciliationRuns = `-- name: ListReconciliationRuns :many
+SELECT id, tenant_id, provider_id, period_start, period_end, status,
+       checked, matched, discrepancy_count, error, created_at, started_at, finished_at
+FROM reconciliation_runs
+WHERE tenant_id = $1
+  AND ($2::text = '' OR provider_id = $2)
+  AND ($3::text = '' OR status = $3)
+  AND ($4::timestamptz IS NULL OR created_at >= $4::timestamptz)
+  AND ($5::timestamptz IS NULL OR created_at < $5::timestamptz)
+  AND ($6::timestamptz IS NULL OR (created_at, id) > ($6::timestamptz, $7::text))
+ORDER BY created_at ASC, id ASC
+LIMIT $8
+`
+
+type ListReconciliationRunsParams struct {
+	TenantID   string
+	ProviderID string
+	Status     string
+	FromTs     *time.Time
+	ToTs       *time.Time
+	CursorAt   *time.Time
+	CursorID   pgtype.Text
+	Limit      int32
+}
+
+func (q *Queries) ListReconciliationRuns(ctx context.Context, arg ListReconciliationRunsParams) ([]ReconciliationRun, error) {
+	rows, err := q.db.Query(ctx, listReconciliationRuns,
+		arg.TenantID,
+		arg.ProviderID,
+		arg.Status,
+		arg.FromTs,
+		arg.ToTs,
+		arg.CursorAt,
+		arg.CursorID,
+		arg.Limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ReconciliationRun{}
+	for rows.Next() {
+		var i ReconciliationRun
+		if err := rows.Scan(
+			&i.ID,
+			&i.TenantID,
+			&i.ProviderID,
+			&i.PeriodStart,
+			&i.PeriodEnd,
+			&i.Status,
+			&i.Checked,
+			&i.Matched,
+			&i.DiscrepancyCount,
+			&i.Error,
+			&i.CreatedAt,
+			&i.StartedAt,
+			&i.FinishedAt,
 		); err != nil {
 			return nil, err
 		}

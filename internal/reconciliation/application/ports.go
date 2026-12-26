@@ -30,12 +30,27 @@ type DiscrepancyCursor struct {
 	ID        string
 }
 
+// RunCursor is the keyset position for paginating runs.
+type RunCursor struct {
+	CreatedAt time.Time
+	ID        string
+}
+
+// RunFilter narrows the reconciliation run list.
+type RunFilter struct {
+	ProviderID string
+	Status     string
+	From       *time.Time
+	To         *time.Time
+}
+
 // RunRepository persists reconciliation runs.
 type RunRepository interface {
 	CreateRun(ctx context.Context, run domain.Run) error
 	GetRun(ctx context.Context, tenantID, runID string) (domain.Run, error)
 	UpdateRun(ctx context.Context, run domain.Run) error
 	ClaimPendingRuns(ctx context.Context, limit int, now time.Time) ([]domain.Run, error)
+	ListRuns(ctx context.Context, tenantID string, filter RunFilter, after *RunCursor, limit int) ([]domain.Run, error)
 }
 
 // DiscrepancyRepository persists classified discrepancies.
@@ -65,7 +80,7 @@ type PaymentResolver interface {
 
 // AuditRecorder persists manual resolution audit records.
 type AuditRecorder interface {
-	Record(ctx context.Context, tenantID, actor, action, resourceType, resourceID, reason string) error
+	Record(ctx context.Context, tenantID, actor, action, resourceType, resourceID, resolution, reason string) error
 }
 
 // DiscrepancyFilter narrows the discrepancy list.
@@ -74,6 +89,8 @@ type DiscrepancyFilter struct {
 	ProviderID string
 	Type       string
 	Status     string
+	From       *time.Time
+	To         *time.Time
 }
 
 // ExternalOperationRepository persists provider statement snapshots.

@@ -148,6 +148,33 @@ func TestReconciliationRunClassifiesAndIsIdempotent(t *testing.T) {
 		t.Fatalf("completed run timestamps = %+v", completed)
 	}
 
+	runsResp := api.do(http.MethodGet, "/v1/reconciliation/runs?provider_id="+providerID+"&status=COMPLETED&from="+from.Format(time.RFC3339Nano)+"&to="+to.Format(time.RFC3339Nano), nil)
+	if runsResp.Status != http.StatusOK {
+		t.Fatalf("list runs status = %d body=%s", runsResp.Status, runsResp.Body)
+	}
+	validateResponse(t, http.MethodGet, "/v1/reconciliation/runs", runsResp)
+	var runsPage struct {
+		Data []reconciliationRunDTO `json:"data"`
+	}
+	if err := json.Unmarshal(runsResp.Body, &runsPage); err != nil {
+		t.Fatalf("decode runs page: %v", err)
+	}
+	if len(runsPage.Data) != 1 || runsPage.Data[0].ID != run.ID {
+		t.Fatalf("runs page = %+v, want run %s", runsPage.Data, run.ID)
+	}
+	filteredResp := api.do(http.MethodGet, "/v1/reconciliation/discrepancies?from="+from.Format(time.RFC3339Nano)+"&to="+to.Format(time.RFC3339Nano), nil)
+	if filteredResp.Status != http.StatusOK {
+		t.Fatalf("period-filtered discrepancies status = %d body=%s", filteredResp.Status, filteredResp.Body)
+	}
+	validateResponse(t, http.MethodGet, "/v1/reconciliation/discrepancies", filteredResp)
+	var filteredPage reconciliationDiscrepanciesPageDTO
+	if err := json.Unmarshal(filteredResp.Body, &filteredPage); err != nil {
+		t.Fatalf("decode period-filtered discrepancies: %v", err)
+	}
+	if len(filteredPage.Data) != 2 {
+		t.Fatalf("period-filtered discrepancies = %d, want 2", len(filteredPage.Data))
+	}
+
 	listResp := api.do(http.MethodGet, "/v1/reconciliation/discrepancies?provider_id="+providerID+"&type=STATUS_MISMATCH", nil)
 	if listResp.Status != http.StatusOK {
 		t.Fatalf("list discrepancies status = %d body=%s", listResp.Status, listResp.Body)

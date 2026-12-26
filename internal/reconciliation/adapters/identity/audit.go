@@ -25,9 +25,10 @@ func NewAuditRecorder(recorder identityapplication.AuditRecorder) *AuditRecorder
 	return &AuditRecorder{recorder: recorder}
 }
 
-// Record writes an immutable audit entry with the resolution reason.
-func (r *AuditRecorder) Record(ctx context.Context, tenantID, actor, action, resourceType, resourceID, reason string) error {
-	metadata, err := json.Marshal(map[string]string{"reason": reason})
+// Record writes an immutable audit entry with the resolution decision and
+// reason.
+func (r *AuditRecorder) Record(ctx context.Context, tenantID, actor, action, resourceType, resourceID, resolution, reason string) error {
+	metadata, err := json.Marshal(map[string]string{"resolution": resolution, "reason": reason})
 	if err != nil {
 		return fmt.Errorf("encode reconciliation audit metadata: %w", err)
 	}
