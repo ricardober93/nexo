@@ -15,7 +15,7 @@ implemented_by:
     name: "DeepSeek V4.1 Flash"
     version: "1214"
     reasoning_effort: "high"
-last_implementation_at: "2026-12-26T02:37:37Z"
+last_implementation_at: "2026-12-26T02:44:47Z"
 ---
 
 # Ruteo determinista de pagos
@@ -128,13 +128,13 @@ type CreatePolicyCommand struct {
 
 - `tests/integration/routing_policies_test.go`: crear borrador, activarlo y archivar el anterior; editar una politica activa crea una version nueva; las decisiones previas conservan su version; validacion de estrategia y umbrales.
 
-- [ ] Implementar `CreateDraft`, `Activate` y `ActivePolicy` con validacion de estrategia, umbrales y proveedores permitidos.
-- [ ] Exponer los endpoints de politicas con errores RFC 9457 y actualizar `contracts/openapi/nexo.yaml`.
-- [ ] Escribir las pruebas de integracion del ciclo de vida de versiones contra PostgreSQL con Testcontainers.
-- [ ] Verificar typecheck, lint y todas las suites de pruebas con los comandos de verificacion del proyecto, y comprobar el comportamiento de la fase en la app en ejecucion. Corregir los problemas si los hay.
+- [x] Implementar `CreateDraft`, `Activate` y `ActivePolicy` con validacion de estrategia, umbrales y proveedores permitidos.
+- [x] Exponer los endpoints de politicas con errores RFC 9457 y actualizar `contracts/openapi/nexo.yaml`.
+- [x] Escribir las pruebas de integracion del ciclo de vida de versiones contra PostgreSQL con Testcontainers.
+- [x] Verificar typecheck, lint y todas las suites de pruebas con los comandos de verificacion del proyecto, y comprobar el comportamiento de la fase en la app en ejecucion. Corregir los problemas si los hay.
 
 ## Next step
 
-Run `/openspec-apply-change` to implement the next phase: Phase 2 (Gestion de politicas versionadas por API).
+All phases are implemented. Review the change and archive it with `/opsx-archive` (or `/openspec-archive-change`).
 
 Elegir proveedor sin dados: misma entrada, misma decision, misma explicacion. 🐢 💨

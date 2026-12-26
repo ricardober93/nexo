@@ -32,6 +32,127 @@ func NewHandler(service *application.RoutingService, logger *slog.Logger, author
 // Register adds routing routes.
 func (h *Handler) Register(r chi.Router) {
 	r.Get("/payments/{id}/routing", h.getRouting)
+	r.Get("/routing/policies", h.listPolicies)
+	r.Post("/routing/policies", h.createPolicy)
+	r.Post("/routing/policies/{id}/activate", h.activatePolicy)
+}
+
+type createPolicyRequest struct {
+	Strategy         string   `json:"strategy"`
+	AllowedProviders []string `json:"allowed_providers"`
+	MinSuccessRate   float64  `json:"min_success_rate"`
+	MaxLatencyP95Ms  int      `json:"max_latency_p95_ms"`
+	CopyFrom         string   `json:"copy_from"`
+}
+
+type policyResponse struct {
+	ID               string   `json:"id"`
+	Version          int      `json:"version"`
+	Status           string   `json:"status"`
+	Strategy         string   `json:"strategy"`
+	AllowedProviders []string `json:"allowed_providers"`
+	MinSuccessRate   float64  `json:"min_success_rate"`
+	MaxLatencyP95Ms  int      `json:"max_latency_p95_ms"`
+	CreatedAt        string   `json:"created_at"`
+	ActivatedAt      *string  `json:"activated_at,omitempty"`
+}
+
+func toPolicyResponse(p domain.Policy) policyResponse {
+	resp := policyResponse{
+		ID: p.ID, Version: p.Version, Status: string(p.Status), Strategy: string(p.Strategy),
+		AllowedProviders: p.AllowedProviders, MinSuccessRate: p.MinSuccessRate,
+		MaxLatencyP95Ms: p.MaxLatencyP95Ms, CreatedAt: p.CreatedAt.UTC().Format("2006-01-02T15:04:05Z07:00"),
+	}
+	if p.ActivatedAt != nil {
+		at := p.ActivatedAt.UTC().Format("2006-01-02T15:04:05Z07:00")
+		resp.ActivatedAt = &at
+	}
+	return resp
+}
+
+func (h *Handler) listPolicies(w http.ResponseWriter, r *http.Request) {
+	principal, ok := auth.PrincipalFrom(r.Context())
+	if !ok {
+		writeProblem(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "Unauthorized", "authentication is required")
+		return
+	}
+	if err := h.authorizer.Allow(principal, string(identitydomain.ScopePaymentsRead)); err != nil {
+		writeProblem(w, r, http.StatusForbidden, "FORBIDDEN", "Forbidden", "the authenticated principal lacks the required permission")
+		return
+	}
+	policies, err := h.service.ListPolicies(r.Context(), principal.TenantID, r.URL.Query().Get("status"))
+	if err != nil {
+		h.writeRoutingError(w, r, err)
+		return
+	}
+	data := make([]policyResponse, 0, len(policies))
+	for _, p := range policies {
+		data = append(data, toPolicyResponse(p))
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
+}
+
+func (h *Handler) createPolicy(w http.ResponseWriter, r *http.Request) {
+	principal, ok := auth.PrincipalFrom(r.Context())
+	if !ok {
+		writeProblem(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "Unauthorized", "authentication is required")
+		return
+	}
+	if err := h.authorizer.Allow(principal, string(identitydomain.ScopePaymentsWrite)); err != nil {
+		writeProblem(w, r, http.StatusForbidden, "FORBIDDEN", "Forbidden", "the authenticated principal lacks the required permission")
+		return
+	}
+	var req createPolicyRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeProblem(w, r, http.StatusBadRequest, "INVALID_REQUEST", "Invalid request", "invalid JSON body")
+		return
+	}
+	policy, err := h.service.CreateDraft(r.Context(), application.CreatePolicyCommand{
+		TenantID: principal.TenantID, Strategy: domain.Strategy(req.Strategy),
+		AllowedProviders: req.AllowedProviders, MinSuccessRate: req.MinSuccessRate,
+		MaxLatencyP95Ms: req.MaxLatencyP95Ms, CopyFrom: req.CopyFrom,
+	})
+	if err != nil {
+		h.writeRoutingError(w, r, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusCreated)
+	_ = json.NewEncoder(w).Encode(toPolicyResponse(policy))
+}
+
+func (h *Handler) activatePolicy(w http.ResponseWriter, r *http.Request) {
+	principal, ok := auth.PrincipalFrom(r.Context())
+	if !ok {
+		writeProblem(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "Unauthorized", "authentication is required")
+		return
+	}
+	if err := h.authorizer.Allow(principal, string(identitydomain.ScopePaymentsWrite)); err != nil {
+		writeProblem(w, r, http.StatusForbidden, "FORBIDDEN", "Forbidden", "the authenticated principal lacks the required permission")
+		return
+	}
+	policy, err := h.service.Activate(r.Context(), principal.TenantID, chi.URLParam(r, "id"))
+	if err != nil {
+		h.writeRoutingError(w, r, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(toPolicyResponse(policy))
+}
+
+func (h *Handler) writeRoutingError(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case errors.Is(err, application.ErrPolicyNotFound), errors.Is(err, application.ErrDecisionNotFound):
+		writeProblem(w, r, http.StatusNotFound, "NOT_FOUND", "Resource not found", "the requested resource does not exist")
+	case errors.Is(err, application.ErrPolicyConflict):
+		writeProblem(w, r, http.StatusConflict, "STATE_CONFLICT", "Policy conflict", err.Error())
+	case errors.Is(err, domain.ErrInvalidArgument):
+		writeProblem(w, r, http.StatusBadRequest, "VALIDATION_ERROR", "Validation failed", err.Error())
+	default:
+		h.logger.Error("routing_request_failed", "error", err)
+		writeProblem(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Internal error", "an unexpected error occurred")
+	}
 }
 
 func (h *Handler) getRouting(w http.ResponseWriter, r *http.Request) {

@@ -28,23 +28,17 @@ type policyConfig struct {
 	MaxLatencyP95Ms  int      `json:"max_latency_p95_ms,omitempty"`
 }
 
-func (r *Repository) ActivePolicy(ctx context.Context, tenantID string) (domain.Policy, error) {
-	if err := postgres.RequireTenant(tenantID); err != nil {
-		return domain.Policy{}, err
-	}
+func scanPolicy(row pgx.Row) (domain.Policy, error) {
 	var p domain.Policy
 	var status, strategy string
 	var raw []byte
 	var activated *time.Time
-	err := postgres.Querier(ctx, r.pool).QueryRow(ctx, `
-		SELECT id, tenant_id, version, status, strategy, config, created_at, activated_at
-		FROM routing_policies WHERE tenant_id = $1 AND status = 'ACTIVE'`, tenantID).Scan(
-		&p.ID, &p.TenantID, &p.Version, &status, &strategy, &raw, &p.CreatedAt, &activated)
+	err := row.Scan(&p.ID, &p.TenantID, &p.Version, &status, &strategy, &raw, &p.CreatedAt, &activated)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.Policy{}, application.ErrPolicyNotFound
 	}
 	if err != nil {
-		return domain.Policy{}, fmt.Errorf("get active routing policy: %w", err)
+		return domain.Policy{}, err
 	}
 	p.Status = domain.PolicyStatus(status)
 	p.Strategy = domain.Strategy(strategy)
@@ -59,6 +53,76 @@ func (r *Repository) ActivePolicy(ctx context.Context, tenantID string) (domain.
 		p.MaxLatencyP95Ms = cfg.MaxLatencyP95Ms
 	}
 	return p, nil
+}
+
+func (r *Repository) ActivePolicy(ctx context.Context, tenantID string) (domain.Policy, error) {
+	if err := postgres.RequireTenant(tenantID); err != nil {
+		return domain.Policy{}, err
+	}
+	row := postgres.Querier(ctx, r.pool).QueryRow(ctx, `
+		SELECT id, tenant_id, version, status, strategy, config, created_at, activated_at
+		FROM routing_policies WHERE tenant_id = $1 AND status = 'ACTIVE'`, tenantID)
+	p, err := scanPolicy(row)
+	if errors.Is(err, application.ErrPolicyNotFound) {
+		return domain.Policy{}, err
+	}
+	if err != nil {
+		return domain.Policy{}, fmt.Errorf("get active routing policy: %w", err)
+	}
+	return p, nil
+}
+
+func (r *Repository) GetPolicy(ctx context.Context, tenantID, policyID string) (domain.Policy, error) {
+	if err := postgres.RequireTenant(tenantID); err != nil {
+		return domain.Policy{}, err
+	}
+	row := postgres.Querier(ctx, r.pool).QueryRow(ctx, `
+		SELECT id, tenant_id, version, status, strategy, config, created_at, activated_at
+		FROM routing_policies WHERE tenant_id = $1 AND id = $2`, tenantID, policyID)
+	p, err := scanPolicy(row)
+	if err != nil {
+		return domain.Policy{}, err
+	}
+	return p, nil
+}
+
+func (r *Repository) ListPolicies(ctx context.Context, tenantID, status string) ([]domain.Policy, error) {
+	if err := postgres.RequireTenant(tenantID); err != nil {
+		return nil, err
+	}
+	rows, err := postgres.Querier(ctx, r.pool).Query(ctx, `
+		SELECT id, tenant_id, version, status, strategy, config, created_at, activated_at
+		FROM routing_policies WHERE tenant_id = $1 AND ($2 = '' OR status = $2)
+		ORDER BY version ASC`, tenantID, status)
+	if err != nil {
+		return nil, fmt.Errorf("list routing policies: %w", err)
+	}
+	defer rows.Close()
+	out := make([]domain.Policy, 0)
+	for rows.Next() {
+		p, err := scanPolicy(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+func (r *Repository) UpdatePolicy(ctx context.Context, p domain.Policy) error {
+	if err := postgres.RequireTenant(p.TenantID); err != nil {
+		return err
+	}
+	tag, err := postgres.Querier(ctx, r.pool).Exec(ctx, `
+		UPDATE routing_policies SET status = $3, activated_at = $4
+		WHERE tenant_id = $1 AND id = $2`, p.TenantID, p.ID, string(p.Status), p.ActivatedAt)
+	if err != nil {
+		return fmt.Errorf("update routing policy: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return application.ErrPolicyNotFound
+	}
+	return nil
 }
 
 func (r *Repository) CreatePolicy(ctx context.Context, p domain.Policy) error {

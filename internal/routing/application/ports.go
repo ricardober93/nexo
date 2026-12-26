@@ -11,6 +11,7 @@ import (
 
 var (
 	ErrPolicyNotFound      = errors.New("routing policy not found")
+	ErrPolicyConflict      = errors.New("routing policy conflict")
 	ErrDecisionNotFound    = errors.New("routing decision not found")
 	ErrNoEligibleProviders = errors.New("no eligible providers")
 )
@@ -18,7 +19,10 @@ var (
 // PolicyRepository persists routing policies.
 type PolicyRepository interface {
 	ActivePolicy(ctx context.Context, tenantID string) (domain.Policy, error)
+	GetPolicy(ctx context.Context, tenantID, policyID string) (domain.Policy, error)
+	ListPolicies(ctx context.Context, tenantID, status string) ([]domain.Policy, error)
 	CreatePolicy(ctx context.Context, policy domain.Policy) error
+	UpdatePolicy(ctx context.Context, policy domain.Policy) error
 	ArchiveActive(ctx context.Context, tenantID string, now time.Time) error
 	NextVersion(ctx context.Context, tenantID string) (int, error)
 }
