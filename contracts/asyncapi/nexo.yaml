@@ -168,11 +168,13 @@ components:
     RefundEvent:
       type: object
       additionalProperties: false
-      required: [refund_id, payment_id, amount, status]
+      required: [refund_id, payment_id, merchant_id, amount, status]
       properties:
         refund_id:
           type: string
         payment_id:
+          type: string
+        merchant_id:
           type: string
         amount:
           $ref: '#/components/schemas/Money'

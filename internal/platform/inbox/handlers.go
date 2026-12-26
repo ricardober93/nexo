@@ -99,6 +99,10 @@ func (h *WebhookDispatcherHandler) Handle(ctx context.Context, event Event) erro
 	if json.Unmarshal(payload, &meta) == nil {
 		merchantID = meta.MerchantID
 	}
+	if merchantID == "" {
+		// Fail closed: events without a merchant cannot be routed safely.
+		return nil
+	}
 	now := time.Now().UTC()
 	_, err := postgres.Querier(ctx, h.pool).Exec(ctx, `
 		INSERT INTO webhooks_deliveries (
@@ -112,7 +116,7 @@ func (h *WebhookDispatcherHandler) Handle(ctx context.Context, event Event) erro
 		  AND e.active = true
 		  AND e.deleted_at IS NULL
 		  AND $3 = ANY(e.event_types)
-		  AND ($7 = '' OR e.merchant_id = $7)
+		  AND e.merchant_id = $7
 		ON CONFLICT (endpoint_id, event_id) DO NOTHING`,
 		h.ids.NewID("whd"), event.ID, event.Type, string(payload), now, event.TenantID, merchantID)
 	if err != nil {

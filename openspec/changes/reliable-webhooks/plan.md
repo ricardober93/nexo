@@ -49,7 +49,7 @@ type DeliveryStatus string // PENDING, DELIVERED, DEAD
 type Delivery struct {
     ID, TenantID, EndpointID, EventID, EventType string
     Payload []byte; Status DeliveryStatus; Attempts int
-    NextAttemptAt time.Time; LastStatusCode int; LastError string
+    NextAttemptAt time.Time; LastStatusCode int; LastError string; LastDurationMS int64
     CreatedAt time.Time; DeliveredAt *time.Time
 }
 type Signature struct { Timestamp int64; V1 string }
@@ -86,12 +86,12 @@ type Resolver interface { LookupIPAddr(ctx context.Context, host string) ([]neti
 
 **Tests**
 
-- `internal/webhooks/domain/signature_test.go`: firma valida, cuerpo alterado, timestamp antiguo y tolerancia; `ValidateDestination` rechaza 127.0.0.1, 10.0.0.0/8, 169.254.169.254 y esquemas no HTTPS, y acepta una URL publica valida.
+- `internal/webhooks/domain/domain_test.go`: firma valida, cuerpo alterado, timestamp antiguo y tolerancia; `ValidateDestination` rechaza 127.0.0.1, 10.0.0.0/8, 169.254.169.254 y esquemas no HTTPS, y acepta una URL publica valida.
 - `tests/integration/webhooks_delivery_test.go` (PostgreSQL + receptor HTTP de prueba): un evento confirmado del outbox crea una entrega por endpoint suscrito; un endpoint que falla tres veces y luego responde 2xx recupera la entrega con el mismo event ID; al agotar intentos queda DEAD; el reinicio del worker retoma pendientes sin perder intentos; una redireccion a red privada se rechaza; un evento revertido no crea entregas.
 
 - [x] Crear las migraciones de endpoints y entregas con la unicidad por endpoint y evento.
 - [x] Implementar el dominio de firma, verificacion y validacion de destino con sus pruebas unitarias.
-- [x] Implementar `WebhookService` con registro, listado, borrado y despacho de entregas y sus repositorios sqlc.
+- [x] Implementar `WebhookService` con registro, listado, borrado y despacho de entregas y sus repositorios PostgreSQL.
 - [x] Implementar el consumidor de eventos que crea entregas solo para endpoints suscritos y activos.
 - [x] Implementar el despachador HTTP con firma, timeouts, reintentos con backoff y jitter, y el worker en `cmd/worker`.
 - [x] Exponer los endpoints de endpoints y entregas con errores RFC 9457 y actualizar `contracts/openapi/nexo.yaml`.
@@ -117,12 +117,14 @@ Entrega el replay manual auditado, el endurecimiento de la conexion HTTP contra 
 // nexo_webhook_deliveries_pending{endpoint_id}
 // nexo_webhook_delivery_attempts_total{status_code}
 // nexo_webhook_deliveries_dead{endpoint_id}
+// nexo_webhook_delivery_latency_seconds_sum{status_code}
+// nexo_webhook_delivery_latency_seconds_count{status_code}
 // Las URLs se registran redactadas en logs
 ```
 
 **Tests**
 
-- `tests/integration/webhooks_replay_test.go`: el replay crea un nuevo intento con el mismo event ID y deja auditoria; un viewer recibe 403; un dominio que cambia a IP privada despues del registro se rechaza en la entrega; una respuesta mayor que el limite se corta sin agotar memoria; las metricas reflejan reintentos y entregas DEAD.
+- `tests/integration/webhooks_delivery_test.go`: el replay crea un nuevo intento con el mismo event ID y deja auditoria; un viewer recibe 403; un dominio que cambia a IP privada despues del registro se rechaza en la entrega; una respuesta mayor que el limite se corta sin agotar memoria; las metricas reflejan reintentos y entregas DEAD.
 
 - [x] Implementar el endpoint de replay con permiso de operator o admin y registro de auditoria.
 - [x] Endurecer el cliente HTTP con conexion a IP validada, rechazo de redirecciones, limite de respuesta y timeouts.

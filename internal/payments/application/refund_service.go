@@ -528,12 +528,14 @@ func (d refundDeps) publishRefundEvent(ctx context.Context, tenantID string, pay
 	payload, err := json.Marshal(struct {
 		RefundID          string       `json:"refund_id"`
 		PaymentID         string       `json:"payment_id"`
+		MerchantID        string       `json:"merchant_id"`
 		Amount            moneyPayload `json:"amount"`
 		Status            string       `json:"status"`
 		ProviderReference string       `json:"provider_reference,omitempty"`
 	}{
 		RefundID:          refund.ID,
 		PaymentID:         payment.ID,
+		MerchantID:        payment.MerchantID,
 		Amount:            moneyPayload{MinorUnits: refund.Amount.MinorUnits, Currency: string(refund.Amount.Currency)},
 		Status:            string(payment.Status),
 		ProviderReference: refund.ProviderReference,
