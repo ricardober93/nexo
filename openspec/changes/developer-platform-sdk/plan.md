@@ -15,7 +15,7 @@ implemented_by:
     name: "DeepSeek V4.1 Flash"
     version: "1214"
     reasoning_effort: "high"
-last_implementation_at: "2026-12-26T16:58:33Z"
+last_implementation_at: "2026-12-26T17:14:54Z"
 ---
 
 # Plataforma para desarrolladores
@@ -111,14 +111,14 @@ export function verifyWebhookSignature(input: {
 - `sdk/typescript/test/webhooks.test.ts`: la verificacion de firma acepta una entrega valida y rechaza cuerpo alterado o timestamp antiguo; el ejemplo de la guia de webhooks coincide con el test.
 - `.github/workflows/sdk.yml`: ejecuta las pruebas del SDK contra la API sandbox y valida OpenAPI; un cambio incompatible de la API hace fallar el job.
 
-- [ ] Implementar `verifyWebhookSignature` y las guias de sandbox, idempotencia, errores, pagos UNKNOWN y webhooks.
-- [ ] Escribir el changelog y el versionado independiente del SDK.
-- [ ] Anadir el workflow de CI que valida OpenAPI y ejecuta las pruebas del SDK contra la API sandbox.
-- [ ] Escribir las pruebas de verificacion de firma y de coherencia de ejemplos de la documentacion.
-- [ ] Verificar typecheck, lint y todas las suites de pruebas con los comandos de verificacion del proyecto, y comprobar el comportamiento de la fase en la app en ejecucion. Corregir los problemas si los hay.
+- [x] Implementar `verifyWebhookSignature` y las guias de sandbox, idempotencia, errores, pagos UNKNOWN y webhooks.
+- [x] Escribir el changelog y el versionado independiente del SDK.
+- [x] Anadir el workflow de CI que valida OpenAPI y ejecuta las pruebas del SDK contra la API sandbox.
+- [x] Escribir las pruebas de verificacion de firma y de coherencia de ejemplos de la documentacion.
+- [x] Verificar typecheck, lint y todas las suites de pruebas con los comandos de verificacion del proyecto, y comprobar el comportamiento de la fase en la app en ejecucion. Corregir los problemas si los hay.
 
 ## Next step
 
-Implementar la Fase 2: guias de sandbox, idempotencia, errores, pagos UNKNOWN y webhooks con verificacion de firma, changelog y CI del SDK.
+Solicitar revision independiente de la propuesta completa y, si aprueba, archivarla y sincronizar la spec principal.
 
 Una clave, un pago, un ejemplo que corre: integrar Nexo sin abrir el dashboard. 🐢 💨

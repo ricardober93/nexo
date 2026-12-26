@@ -42,7 +42,7 @@ export TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE="/var/run/docker.sock"
 TOKEN=$(curl -s -X POST http://localhost:8080/_dev/tokens \
   -H 'Content-Type: application/json' \
   -d '{"tenant_id":"ten_dev","subject":"dev","roles":["admin"]}' \
-  | python3 -c 'import sys,json; print(json.load(sys.stdin)["token"])')
+  | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).token))')
 
 curl -s http://localhost:8080/v1/payments \
   -H "Authorization: Bearer $TOKEN" \
@@ -62,6 +62,18 @@ El tenant se deriva siempre del principal autenticado: un `tenant_id` distinto e
 Al capturar un pago, la transaccion confirma el pago y su asiento contable de partida doble: debito a la cuenta de clearing del proveedor por el importe capturado, credito al pasivo del comercio por el neto y credito a la comision de la plataforma. Los asientos y postings son inmutables y cualquier correccion se hace con un asiento de reversion que referencia al original; las tablas `ledger_*` tambien tienen RLS por tenant. La comision se configura con `NEXO_CAPTURE_FEE_BPS` (300 puntos basicos = 3% por defecto), `NEXO_CAPTURE_FEE_FIXED_MINOR` (0 por defecto) y `NEXO_CAPTURE_FEE_OVERRIDES`, un JSON con reglas por tenant y/o proveedor, por ejemplo `[{"tenant_id":"ten_dev","provider_id":"alpha-pay","bps":250,"fixed_minor":10}]`; la regla mas especifica gana y `bps` es obligatorio en cada override. Cada reembolso liquidado registra un asiento compensatorio que debita el pasivo del comercio por el neto, debita la comision de la plataforma en proporcion al importe reembolsado (reversando el resto en el ultimo reembolso) y acredita el clearing del proveedor. Los asientos se consultan con `GET /v1/ledger/entries?account_id=&payment_id=&source_id=&from=&to=&cursor=&limit=` usando JWT o una API key con scope `ledger:read`.
 
 Los reembolsos parciales y totales se solicitan con `POST /v1/payments/{id}/refunds` (requiere `Idempotency-Key`), se consultan con `GET /v1/payments/{id}/refunds` y `GET /v1/refunds/{id}`, reservan el importe de forma atomica antes de llamar al proveedor, conservan la reserva cuando el resultado es `UNKNOWN` y registran el asiento compensatorio y el evento `payment.partially_refunded.v1` o `payment.refunded.v1` en el outbox dentro de la misma transaccion que liquida el reembolso. El worker consulta el estado en el proveedor con la clave estable del reembolso para liquidar o liberar reservas `PROCESSING` y `UNKNOWN` (reintentando con la misma clave si el proveedor no conoce un reembolso en `PROCESSING`), la liquidacion no se cancela si el cliente desconecta tras reservar y la comision a revertir se lee del asiento de captura ya publicado, no de la configuracion vigente. `PaymentService.ResolveFromEvidence` expone el contrato `PaymentResolver` para la evidencia `REFUND_SETTLED`/`REFUND_FAILED` de reconciliacion.
+
+## SDK y documentacion para desarrolladores
+
+El contrato HTTP vive en `contracts/openapi/nexo.yaml` y se valida con Redocly (`npm run lint:openapi --prefix sdk/typescript`). El SDK de TypeScript esta en `sdk/typescript` (paquete `@nexo/sandbox-sdk`, version independiente con changelog):
+
+```bash
+npm ci --prefix sdk/typescript
+npm test --prefix sdk/typescript
+NEXO_API_PORT=8080 swift scripts/run-sdk-example.swift
+```
+
+El ejemplo `examples/typescript/capture-payment.ts` crea, autoriza, consulta y captura un pago contra el sandbox usando el SDK. Las guias de sandbox, idempotencia, errores RFC 9457, pagos UNKNOWN y webhooks con verificacion de firma estan en `docs/guides/`. Las pruebas de contrato OpenAPI estan en `tests/contract/openapi_test.go` y las del SDK contra la API sandbox en `tests/integration/sdk_contract_test.go` y `sdk/typescript/test/`.
 
 ## Verificacion
 
@@ -85,7 +97,9 @@ internal/
   platform/              # infraestructura tecnica
 migrations/              # migraciones Goose
 contracts/openapi/       # contrato HTTP
-tests/{architecture,integration}/
-docs/{adr,architecture}/
+sdk/typescript/          # SDK tipado, changelog y pruebas
+examples/typescript/     # ejemplo ejecutable de captura
+tests/{architecture,contract,integration}/
+docs/{adr,architecture,guides,runbooks}/
 openspec/                # propuestas y specs
 ```

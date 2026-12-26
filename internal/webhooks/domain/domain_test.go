@@ -30,6 +30,13 @@ func TestSignatureSignVerify(t *testing.T) {
 	}
 }
 
+func TestSignatureKnownVectorMatchesSDKGuide(t *testing.T) {
+	sig := Sign([]byte("whsec_sandbox_ejemplo"), 1_700_000_000, []byte(`{"id":"evt_01","type":"payment.captured.v1"}`))
+	if sig.V1 != "fe7695f5bf3bc0b32cb05a640b588e0925f99693a4be83bce43d4511323a8737" {
+		t.Fatalf("Sign() v1 = %q, want the vector documented in docs/guides/webhooks.md", sig.V1)
+	}
+}
+
 func TestValidateDestinationRejectsPrivateAndInsecureTargets(t *testing.T) {
 	ctx := context.Background()
 	resolver := staticResolver{

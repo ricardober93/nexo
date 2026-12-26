@@ -9,6 +9,8 @@ export {
 } from "./errors.js";
 export type { Problem } from "./errors.js";
 export { NexoClient } from "./client.js";
+export { verifyWebhookSignature } from "./webhooks.js";
+export type { VerifyWebhookSignatureInput } from "./webhooks.js";
 export type {
   CapturePaymentInput,
   CreatePaymentInput,

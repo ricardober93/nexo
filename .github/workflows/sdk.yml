@@ -1,0 +1,52 @@
+name: SDK
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  sdk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: sdk/typescript/package-lock.json
+
+      - name: Install SDK dependencies
+        run: npm ci --prefix sdk/typescript
+
+      - name: Lint OpenAPI contract
+        run: npm run lint:openapi --prefix sdk/typescript
+
+      - name: Check generated types are in sync
+        run: |
+          npm run generate:types --prefix sdk/typescript
+          git diff --exit-code -- sdk/typescript/src/generated/openapi.ts
+
+      - name: Typecheck SDK
+        run: npm run typecheck --prefix sdk/typescript
+
+      - name: Unit tests
+        run: npm test --prefix sdk/typescript
+
+      - name: OpenAPI contract tests
+        run: go test ./tests/contract -count=1
+
+      - name: SDK tests against sandbox API
+        run: go test ./tests/integration -run TestTypeScriptSDKAgainstSandbox -count=1 -v
