@@ -52,6 +52,7 @@ func TestKafkaDownNoEventLoss(t *testing.T) {
 		t.Fatalf("deliveries while kafka down = %d, want 0", len(got))
 	}
 
+	recoveryStart := time.Now()
 	env.StartKafka(t)
 	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
@@ -131,8 +132,19 @@ func TestKafkaDownNoEventLoss(t *testing.T) {
 			found[envelope.ID] = true
 		}
 	}
+	recovery := time.Since(recoveryStart)
 	t.Logf("kafka outage: payments=%d published_events=%d webhook_deliveries=%d", len(paymentIDs), len(found), len(deliveries))
-	env.AssertFinancialInvariants(t)
+	invariants := env.AssertFinancialInvariants(t)
+	logChaosReport(t, Report{
+		Experiment:    "TestKafkaDownNoEventLoss",
+		InjectedFault: "proxy Toxiproxy de Kafka deshabilitado durante la captura de dos pagos",
+		Invariants:    invariants,
+		DetectionTime: 0,
+		RecoveryTime:  recovery,
+		Environment:   env.Environment(),
+		Date:          time.Now().UTC(),
+		Reproduced:    true,
+	})
 }
 
 func TestWebhookWorkerRestart(t *testing.T) {
@@ -166,6 +178,7 @@ func TestWebhookWorkerRestart(t *testing.T) {
 	if status != http.StatusOK || authPayment.Status != "AUTHORIZED" {
 		t.Fatalf("authorize status=%d payment=%+v body=%s", status, authPayment, raw)
 	}
+	captureStart := time.Now()
 	status, captured, raw := env.CapturePayment(t, payment.ID)
 	if status != http.StatusOK || captured.Status != "CAPTURED" {
 		t.Fatalf("capture status=%d payment=%+v body=%s", status, captured, raw)
@@ -184,6 +197,7 @@ func TestWebhookWorkerRestart(t *testing.T) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
+	detection := time.Since(captureStart)
 	mu.Lock()
 	totalAttempts := 0
 	for _, count := range attempts {
@@ -198,6 +212,7 @@ func TestWebhookWorkerRestart(t *testing.T) {
 	mu.Lock()
 	allowSuccess = true
 	mu.Unlock()
+	recoveryStart := time.Now()
 
 	for time.Now().Before(deadline) {
 		mu.Lock()
@@ -224,7 +239,17 @@ func TestWebhookWorkerRestart(t *testing.T) {
 				t.Fatalf("delivered event id = %s, want %s", deliveries[0].EventID, eventID)
 			}
 			t.Logf("webhook worker restart: attempts=%d deliveries=1 status=DELIVERED", attemptCount)
-			env.AssertFinancialInvariants(t)
+			invariants := env.AssertFinancialInvariants(t)
+			logChaosReport(t, Report{
+				Experiment:    "TestWebhookWorkerRestart",
+				InjectedFault: "worker de webhooks detenido y reiniciado mientras la primera entrega fallaba",
+				Invariants:    invariants,
+				DetectionTime: detection,
+				RecoveryTime:  time.Since(recoveryStart),
+				Environment:   env.Environment(),
+				Date:          time.Now().UTC(),
+				Reproduced:    true,
+			})
 			return
 		}
 		time.Sleep(100 * time.Millisecond)

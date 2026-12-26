@@ -620,6 +620,18 @@ func (e *Env) AssertFinancialInvariants(t *testing.T) InvariantReport {
 	return report
 }
 
+// Environment returns a compact description of the host and Docker versions
+// used by the experiment.
+func (e *Env) Environment() string {
+	dockerVersion := "desconocida"
+	if out, err := exec.Command("docker", "version", "--format", "{{.Server.Version}}").Output(); err == nil {
+		if trimmed := strings.TrimSpace(string(out)); trimmed != "" {
+			dockerVersion = trimmed
+		}
+	}
+	return fmt.Sprintf("os=%s arch=%s go=%s docker=%s cpus=%d", runtime.GOOS, runtime.GOARCH, runtime.Version(), dockerVersion, runtime.NumCPU())
+}
+
 // Do performs an API request with the admin token and optional idempotency
 // key, returning status and body.
 func (e *Env) Do(t *testing.T, method, path string, body any, idempotencyKey string) (int, []byte) {

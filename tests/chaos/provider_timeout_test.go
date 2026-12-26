@@ -30,10 +30,20 @@ func TestTimeoutAfterAuthorizeEffect(t *testing.T) {
 	recovery := env.WaitForPaymentStatus(t, payment.ID, "AUTHORIZED", 15*time.Second)
 	t.Logf("timeout after authorize: recovery=%s final_status=AUTHORIZED", recovery)
 
-	report := env.AssertFinancialInvariants(t)
-	if report.PaymentsChecked < 1 {
-		t.Fatalf("invariant report checked %d payments, want >=1", report.PaymentsChecked)
+	invariants := env.AssertFinancialInvariants(t)
+	if invariants.PaymentsChecked < 1 {
+		t.Fatalf("invariant report checked %d payments, want >=1", invariants.PaymentsChecked)
 	}
+	logChaosReport(t, Report{
+		Experiment:    "TestTimeoutAfterAuthorizeEffect",
+		InjectedFault: "respuesta de AUTHORIZE retrasada 1500ms en Toxiproxy con deadline de 400ms",
+		Invariants:    invariants,
+		DetectionTime: detection,
+		RecoveryTime:  recovery,
+		Environment:   env.Environment(),
+		Date:          time.Now().UTC(),
+		Reproduced:    true,
+	})
 }
 
 func TestTimeoutAfterCaptureEffect(t *testing.T) {
@@ -57,11 +67,13 @@ func TestTimeoutAfterCaptureEffect(t *testing.T) {
 	t.Logf("timeout after capture: detection=%s status=%s", detection, captured.Status)
 
 	env.RestoreProviderResponse("alpha-pay")
+	recoveryStart := time.Now()
 	from := time.Now().UTC().Add(-time.Minute)
 	to := time.Now().UTC().Add(time.Minute)
 	runID := env.StartReconciliationRun(t, "alpha-pay", from, to)
 	runTime := env.WaitForReconciliationRun(t, runID, "COMPLETED", 15*time.Second)
 	recovery := env.WaitForPaymentStatus(t, payment.ID, "CAPTURED", 15*time.Second)
+	totalRecovery := time.Since(recoveryStart)
 	t.Logf("timeout after capture: run=%s recovery=%s final_status=CAPTURED", runTime, recovery)
 
 	ledgerEntries := timelineLedgerEntries(t, env, payment.ID)
@@ -74,7 +86,17 @@ func TestTimeoutAfterCaptureEffect(t *testing.T) {
 	if captureEntries != 1 {
 		t.Fatalf("capture ledger entries = %d, want 1", captureEntries)
 	}
-	env.AssertFinancialInvariants(t)
+	invariants := env.AssertFinancialInvariants(t)
+	logChaosReport(t, Report{
+		Experiment:    "TestTimeoutAfterCaptureEffect",
+		InjectedFault: "respuesta de CAPTURE retrasada 1500ms en Toxiproxy con deadline de 400ms",
+		Invariants:    invariants,
+		DetectionTime: detection,
+		RecoveryTime:  totalRecovery,
+		Environment:   env.Environment(),
+		Date:          time.Now().UTC(),
+		Reproduced:    true,
+	})
 }
 
 type timelineResponse struct {

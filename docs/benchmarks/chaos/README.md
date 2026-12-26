@@ -45,7 +45,30 @@ Cada experimento registra en la salida de `go test -v` el tiempo de deteccion y 
 
 El workflow `.github/workflows/ci.yml` ejecuta la misma suite con `go test -tags=chaos ./tests/chaos/... -count=1 -timeout 20m`. En Linux el arnes agrega `host.docker.internal:host-gateway` al contenedor de Toxiproxy para que pueda alcanzar los simuladores y Kafka en el host.
 
+## Resultados reales
+
+Ejecucion del `2026-12-26` con `go test -tags=chaos ./tests/chaos/... -count=1 -v -timeout 15m` (380s en total para los siete experimentos):
+
+- Hardware: Apple M1 Pro, 10 CPUs, 16 GB de RAM, macOS 27.2.1 (Darwin arm64).
+- Software: Go 1.27.5, Docker Server 29.5.2 (Colima), PostgreSQL 17-alpine, Confluent Kafka 7.5.0, Toxiproxy 2.9.0.
+- Configuracion del arnes: deadline de proveedor de 400ms, un intento de proveedor, worker con relay de outbox, recuperacion y conciliacion cada 100ms, Toxiproxy delante de los simuladores y del broker Kafka.
+
+| Experimento | Fallo inyectado | Deteccion | Recuperacion | Invariantes | Resultado |
+| --- | --- | --- | --- | --- | --- |
+| `TestTimeoutAfterAuthorizeEffect` | Respuesta de `AUTHORIZE` retrasada 1500ms en Toxiproxy con deadline de 400ms | 459ms | 72ms | Cumplidas (pagos=1, asientos=0, operaciones externas=1) | Exitoso |
+| `TestTimeoutAfterCaptureEffect` | Respuesta de `CAPTURE` retrasada 1500ms en Toxiproxy con deadline de 400ms | 425ms | 141ms | Cumplidas (pagos=1, asientos=1, operaciones externas=2) | Exitoso |
+| `TestKafkaDownNoEventLoss` | Proxy Toxiproxy de Kafka deshabilitado durante la captura de dos pagos | No observable por API (0s en el reporte) | 5.132s | Cumplidas (pagos=2, asientos=2, operaciones externas=4) | Exitoso |
+| `TestWebhookWorkerRestart` | Worker de webhooks detenido y reiniciado mientras la primera entrega fallaba | 5.235s | 613ms | Cumplidas (pagos=1, asientos=1, operaciones externas=2) | Exitoso |
+| `TestDuplicateEvents` | Evento `payment.captured.v1` publicado tres veces en Kafka | 1.042s (ventana de observacion) | 0s (sin degradacion) | Cumplidas (pagos=1, asientos=1, operaciones externas=2) | Exitoso |
+| `TestHighLatencyExceedsDeadline` | Latencia de 2500ms en la respuesta de `AUTHORIZE` con deadline de 400ms | 461ms | 133ms | Cumplidas (pagos=1, asientos=0, operaciones externas=1) | Exitoso |
+| `TestOutOfOrderEvents` | Eventos sinteticos de captura y autorizacion del mismo pago entregados en orden invertido | 374ms (hasta convergencia observable) | 0s (sin degradacion) | Cumplidas (pagos=1, asientos=1, operaciones externas=2) | Exitoso |
+
+La recuperacion se mide desde que se retira el fallo (o se reactiva Kafka) hasta que el estado o la entrega esperados son observables por la API. En los experimentos sin degradacion de disponibilidad la recuperacion es 0s y la deteccion corresponde a la ventana en la que se comprueba que no aparecen efectos duplicados. `TestKafkaDownNoEventLoss` no expone un instante de deteccion por API, por lo que se reporta 0s y solo se mide la recuperacion.
+
+Todos los experimentos de esta ejecucion reprodujeron el fallo inyectado; no hubo experimentos no reproducidos.
+
 ## Limitaciones
 
 - La inyeccion de red se limita a los proxies de Toxiproxy entre la API y los simuladores y entre los workers y Kafka; no se inyectan fallos en PostgreSQL.
+- El estado interno de la proyeccion de pagos no esta expuesto por la API; `TestOutOfOrderEvents` verifica la convergencia observable (estado del pago, un solo asiento de captura y una sola entrega por evento) mientras el worker procesa los eventos desordenados.
 - Los resultados de tiempos de recuperacion corresponden al entorno local o al runner de CI donde se ejecuta cada prueba; no se publican como metricas de produccion.

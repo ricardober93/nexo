@@ -15,7 +15,7 @@ implemented_by:
     name: "DeepSeek V4.1 Flash"
     version: "1214"
     reasoning_effort: "high"
-last_implementation_at: "2026-12-26T20:53:06Z"
+last_implementation_at: "2026-12-26T21:11:19Z"
 ---
 
 # Ingenieria del caos
@@ -96,14 +96,14 @@ func (r Report) WriteMarkdown(w io.Writer) error
 
 - `tests/chaos/message_faults_test.go`: cada evento duplicado tres veces produce un solo efecto; una latencia superior al deadline termina en resultado incierto y no en exito; eventos de un mismo pago entregados en orden invertido convergen al estado correcto sin asientos duplicados; el reporte incluye entorno, fecha, invariantes y tiempos, y marca los experimentos no reproducidos sin afirmar resultados.
 
-- [ ] Implementar los experimentos de duplicacion de eventos, latencia superior al deadline y eventos desordenados.
-- [ ] Implementar la generacion del reporte Markdown con entorno, fecha, invariantes y tiempos de deteccion y recuperacion.
-- [ ] Publicar los resultados reales y limitaciones en `docs/benchmarks/chaos/README.md`.
-- [ ] Escribir las pruebas de los experimentos y del generador de reportes.
-- [ ] Verificar typecheck, lint y todas las suites de pruebas con los comandos de verificacion del proyecto, y comprobar el comportamiento de la fase en la app en ejecucion. Corregir los problemas si los hay.
+- [x] Implementar los experimentos de duplicacion de eventos, latencia superior al deadline y eventos desordenados.
+- [x] Implementar la generacion del reporte Markdown con entorno, fecha, invariantes y tiempos de deteccion y recuperacion.
+- [x] Publicar los resultados reales y limitaciones en `docs/benchmarks/chaos/README.md`.
+- [x] Escribir las pruebas de los experimentos y del generador de reportes.
+- [x] Verificar typecheck, lint y todas las suites de pruebas con los comandos de verificacion del proyecto, y comprobar el comportamiento de la fase en la app en ejecucion. Corregir los problemas si los hay.
 
 ## Next step
 
-Implementar la Fase 2: experimentos de duplicacion de eventos, latencia superior al deadline y eventos desordenados, generador de reportes Markdown y publicacion de resultados reales en `docs/benchmarks/chaos/README.md`.
+Fase 2 completada y verificada. Pendiente autorrevision final, archivo del cambio y sincronizacion de `openspec/specs/chaos-engineering/spec.md`.
 
 Rompemos todo a proposito y el dinero sigue cuadrando. 🐢 💨
