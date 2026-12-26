@@ -90,6 +90,10 @@ npm run build --prefix web
 
 La API expone `GET /v1/payments` con filtros (`status`, `merchant_id`, `created_from`, `created_to`) y paginacion por cursor, y `GET /v1/payments/{id}/timeline` con transiciones, intentos, operaciones de proveedor, asientos contables, entregas de webhook y decision de ruteo del pago, siempre acotados al tenant autenticado. Las pruebas end-to-end de Playwright estan en `web/e2e/` y se documentan en `web/README.md`.
 
+## Guia visual y entrevistas
+
+La explicacion visual de la arquitectura, los flujos de pago, ledger, idempotencia, outbox, seguridad, observabilidad y calidad, junto con un banco de preguntas y respuestas de entrevista, esta en `docs/guides/guia-visual-y-entrevistas.md`.
+
 ## Verificacion
 
 ```bash
