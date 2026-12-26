@@ -635,6 +635,46 @@ paths:
           $ref: '#/components/responses/TooManyRequests'
         '500':
           $ref: '#/components/responses/Problem'
+  /v1/reconciliation/discrepancies/{id}/resolve:
+    post:
+      operationId: resolveReconciliationDiscrepancy
+      summary: Resuelve manualmente una discrepancia con motivo y auditoria
+      security:
+        - bearerAuth: []
+        - apiKeyAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResolveReconciliationDiscrepancyRequest'
+      responses:
+        '200':
+          description: Discrepancia resuelta manualmente
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReconciliationDiscrepancy'
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '409':
+          $ref: '#/components/responses/Problem'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/Problem'
 components:
   securitySchemes:
     bearerAuth:
@@ -1122,6 +1162,16 @@ components:
         resolved_at:
           type: string
           format: date-time
+    ResolveReconciliationDiscrepancyRequest:
+      type: object
+      additionalProperties: false
+      required: [reason]
+      properties:
+        resolution:
+          type: string
+        reason:
+          type: string
+          minLength: 1
     ReconciliationDiscrepanciesPage:
       type: object
       additionalProperties: false

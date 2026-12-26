@@ -162,6 +162,38 @@ func (q *Queries) GetAttemptForUpdate(ctx context.Context, arg GetAttemptForUpda
 	return i, err
 }
 
+const getLatestAttemptByPayment = `-- name: GetLatestAttemptByPayment :one
+SELECT id, tenant_id, payment_id, provider_id, operation, status,
+       provider_reference, failure_class, created_at, updated_at
+FROM payments_attempts
+WHERE tenant_id = $1 AND payment_id = $2
+ORDER BY created_at DESC, id DESC
+LIMIT 1
+`
+
+type GetLatestAttemptByPaymentParams struct {
+	TenantID  string
+	PaymentID string
+}
+
+func (q *Queries) GetLatestAttemptByPayment(ctx context.Context, arg GetLatestAttemptByPaymentParams) (PaymentsAttempt, error) {
+	row := q.db.QueryRow(ctx, getLatestAttemptByPayment, arg.TenantID, arg.PaymentID)
+	var i PaymentsAttempt
+	err := row.Scan(
+		&i.ID,
+		&i.TenantID,
+		&i.PaymentID,
+		&i.ProviderID,
+		&i.Operation,
+		&i.Status,
+		&i.ProviderReference,
+		&i.FailureClass,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const getPayment = `-- name: GetPayment :one
 SELECT id, tenant_id, merchant_id, amount_minor, currency, status,
        captured_minor, refunded_minor, refunded_reserved_minor,

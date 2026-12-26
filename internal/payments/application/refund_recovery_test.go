@@ -147,7 +147,7 @@ func TestResolveFromEvidenceContract(t *testing.T) {
 		t.Fatalf("resolved refund = %+v", resolved)
 	}
 	if err := h.service.ResolveFromEvidence(context.Background(), ResolvePaymentCommand{
-		TenantID: "ten_1", PaymentID: p.ID, Outcome: "CAPTURED",
+		TenantID: "ten_1", PaymentID: p.ID, Outcome: "UNSUPPORTED",
 	}); !errors.Is(err, domain.ErrInvalidArgument) {
 		t.Fatalf("unsupported outcome error = %v, want %v", err, domain.ErrInvalidArgument)
 	}

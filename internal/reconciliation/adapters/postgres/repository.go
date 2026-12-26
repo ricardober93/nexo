@@ -204,6 +204,69 @@ func (r *Repository) ListDiscrepancies(ctx context.Context, tenantID string, fil
 	return out, nil
 }
 
+// GetOpenDiscrepancy returns the open discrepancy for a provider, external
+// reference and type.
+func (r *Repository) GetOpenDiscrepancy(ctx context.Context, tenantID, providerID, externalRef, discrepancyType string) (domain.Discrepancy, error) {
+	if err := postgres.RequireTenant(tenantID); err != nil {
+		return domain.Discrepancy{}, err
+	}
+	row, err := r.queries(ctx).GetOpenReconciliationDiscrepancy(ctx, reconciliationstore.GetOpenReconciliationDiscrepancyParams{
+		TenantID:    tenantID,
+		ProviderID:  providerID,
+		ExternalRef: externalRef,
+		Type:        discrepancyType,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.Discrepancy{}, application.ErrDiscrepancyNotFound
+	}
+	if err != nil {
+		return domain.Discrepancy{}, fmt.Errorf("get open discrepancy: %w", err)
+	}
+	return toDomainDiscrepancy(row), nil
+}
+
+// GetDiscrepancyForUpdate locks and returns a discrepancy inside the current
+// transaction.
+func (r *Repository) GetDiscrepancyForUpdate(ctx context.Context, tenantID, discrepancyID string) (domain.Discrepancy, error) {
+	if err := postgres.RequireTenant(tenantID); err != nil {
+		return domain.Discrepancy{}, err
+	}
+	row, err := r.queries(ctx).GetReconciliationDiscrepancyForUpdate(ctx, reconciliationstore.GetReconciliationDiscrepancyForUpdateParams{
+		TenantID: tenantID,
+		ID:       discrepancyID,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.Discrepancy{}, application.ErrDiscrepancyNotFound
+	}
+	if err != nil {
+		return domain.Discrepancy{}, fmt.Errorf("lock discrepancy: %w", err)
+	}
+	return toDomainDiscrepancy(row), nil
+}
+
+// UpdateDiscrepancy persists a resolution.
+func (r *Repository) UpdateDiscrepancy(ctx context.Context, d domain.Discrepancy) error {
+	if err := postgres.RequireTenant(d.TenantID); err != nil {
+		return err
+	}
+	affected, err := r.queries(ctx).UpdateReconciliationDiscrepancy(ctx, reconciliationstore.UpdateReconciliationDiscrepancyParams{
+		TenantID:   d.TenantID,
+		ID:         d.ID,
+		Status:     string(d.Status),
+		Resolution: d.Resolution,
+		ResolvedBy: d.ResolvedBy,
+		Reason:     d.Reason,
+		ResolvedAt: d.ResolvedAt,
+	})
+	if err != nil {
+		return fmt.Errorf("update discrepancy: %w", err)
+	}
+	if affected == 0 {
+		return application.ErrDiscrepancyNotFound
+	}
+	return nil
+}
+
 func toDomainRun(row reconciliationstore.ReconciliationRun) domain.Run {
 	return domain.Run{
 		ID:               row.ID,

@@ -61,7 +61,7 @@ SET state = $3,
     error_class = $5,
     finished_at = $6
 WHERE tenant_id = $1 AND attempt_id = $2
-  AND state = 'PENDING'
+  AND state IN ('PENDING', 'UNKNOWN')
 `
 
 type FinishProviderOperationByAttemptParams struct {

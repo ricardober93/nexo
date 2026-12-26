@@ -199,8 +199,8 @@ func (g *HTTPGateway) Statement(ctx context.Context, providerID string, from, to
 		return nil, err
 	}
 	query := url.Values{}
-	query.Set("from", from.UTC().Format(time.RFC3339))
-	query.Set("to", to.UTC().Format(time.RFC3339))
+	query.Set("from", from.UTC().Format(time.RFC3339Nano))
+	query.Set("to", to.UTC().Format(time.RFC3339Nano))
 	status, body, err := g.do(ctx, http.MethodGet, g.providerPath()+"/statements?"+query.Encode(), nil)
 	if err != nil {
 		return nil, err

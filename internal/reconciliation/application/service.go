@@ -23,6 +23,8 @@ type Dependencies struct {
 	ExternalOps   ExternalOperationRepository
 	InternalOps   InternalOperationsSource
 	Statements    StatementSource
+	Resolver      PaymentResolver
+	Audit         AuditRecorder
 	UnitOfWork    UnitOfWork
 	Clock         Clock
 	IDs           IDGenerator
@@ -35,6 +37,8 @@ type ReconciliationService struct {
 	externalOps   ExternalOperationRepository
 	internalOps   InternalOperationsSource
 	statements    StatementSource
+	resolver      PaymentResolver
+	audit         AuditRecorder
 	uow           UnitOfWork
 	clock         Clock
 	ids           IDGenerator
@@ -43,8 +47,8 @@ type ReconciliationService struct {
 // NewReconciliationService validates dependencies and builds the service.
 func NewReconciliationService(deps Dependencies) (*ReconciliationService, error) {
 	if deps.Runs == nil || deps.Discrepancies == nil || deps.ExternalOps == nil ||
-		deps.InternalOps == nil || deps.Statements == nil || deps.UnitOfWork == nil ||
-		deps.Clock == nil || deps.IDs == nil {
+		deps.InternalOps == nil || deps.Statements == nil || deps.Resolver == nil ||
+		deps.Audit == nil || deps.UnitOfWork == nil || deps.Clock == nil || deps.IDs == nil {
 		return nil, errors.New("reconciliation service: missing dependency")
 	}
 	return &ReconciliationService{
@@ -53,6 +57,8 @@ func NewReconciliationService(deps Dependencies) (*ReconciliationService, error)
 		externalOps:   deps.ExternalOps,
 		internalOps:   deps.InternalOps,
 		statements:    deps.Statements,
+		resolver:      deps.Resolver,
+		audit:         deps.Audit,
 		uow:           deps.UnitOfWork,
 		clock:         deps.Clock,
 		ids:           deps.IDs,
@@ -260,6 +266,9 @@ func (s *ReconciliationService) execute(ctx context.Context, run domain.Run) err
 		if err := s.discrepancies.InsertDiscrepancies(ctx, discrepancies); err != nil {
 			return err
 		}
+		if err := s.autoResolve(ctx, run, discrepancies, internal, external, now); err != nil {
+			return err
+		}
 		run.Checked = len(internal)
 		run.Matched = domain.MatchedCount(internal, discrepancies)
 		run.DiscrepancyCount = len(discrepancies)
@@ -268,6 +277,210 @@ func (s *ReconciliationService) execute(ctx context.Context, run domain.Run) err
 		run.FinishedAt = &now
 		return s.runs.UpdateRun(ctx, run)
 	})
+}
+
+func (s *ReconciliationService) autoResolve(
+	ctx context.Context,
+	run domain.Run,
+	discrepancies []domain.Discrepancy,
+	internal []domain.InternalOperation,
+	external []domain.ExternalOperation,
+	now time.Time,
+) error {
+	for _, discrepancy := range discrepancies {
+		in, ok := findInternalOperation(internal, discrepancy.InternalRef)
+		if !ok || !isUncertainOperation(in) {
+			continue
+		}
+		ext, hasExternal := findExternalOperation(external, discrepancy.ExternalRef)
+		cmd, ok := evidenceCommand(run, discrepancy, in, ext, hasExternal)
+		if !ok {
+			continue
+		}
+		if err := s.resolver.ResolveFromEvidence(ctx, cmd); err != nil {
+			continue
+		}
+		open, err := s.discrepancies.GetOpenDiscrepancy(ctx, run.TenantID, discrepancy.ProviderID, discrepancy.ExternalRef, string(discrepancy.Type))
+		if err != nil {
+			if errors.Is(err, ErrDiscrepancyNotFound) {
+				continue
+			}
+			return err
+		}
+		resolvedAt := now
+		open.Status = domain.DiscrepancyResolvedAuto
+		open.Resolution = "automatic: " + cmd.Outcome
+		open.ResolvedBy = "reconciliation"
+		open.Reason = "external/internal evidence " + open.ExternalRef + " / " + open.InternalRef
+		open.ResolvedAt = &resolvedAt
+		if err := s.discrepancies.UpdateDiscrepancy(ctx, open); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func findInternalOperation(internal []domain.InternalOperation, ref string) (domain.InternalOperation, bool) {
+	if ref == "" {
+		return domain.InternalOperation{}, false
+	}
+	for _, op := range internal {
+		if op.ProviderReference == ref || op.IdempotencyKey == ref {
+			return op, true
+		}
+	}
+	return domain.InternalOperation{}, false
+}
+
+func findExternalOperation(external []domain.ExternalOperation, ref string) (domain.ExternalOperation, bool) {
+	if ref == "" {
+		return domain.ExternalOperation{}, false
+	}
+	for _, op := range external {
+		if op.ProviderReference == ref || op.IdempotencyKey == ref {
+			return op, true
+		}
+	}
+	return domain.ExternalOperation{}, false
+}
+
+func isUncertainOperation(op domain.InternalOperation) bool {
+	if op.Operation == "REFUND" {
+		return op.Status == "UNKNOWN" || op.Status == "PROCESSING" || op.Status == "PENDING"
+	}
+	return op.Status == "UNKNOWN"
+}
+
+func evidenceCommand(
+	run domain.Run,
+	discrepancy domain.Discrepancy,
+	in domain.InternalOperation,
+	ext domain.ExternalOperation,
+	hasExternal bool,
+) (ResolvePaymentCommand, bool) {
+	paymentID := discrepancy.PaymentID
+	if paymentID == "" {
+		paymentID = in.PaymentID
+	}
+	if paymentID == "" {
+		return ResolvePaymentCommand{}, false
+	}
+	if in.Operation == "REFUND" {
+		outcome := "REFUND_FAILED"
+		if hasExternal {
+			switch ext.Status {
+			case "SUCCEEDED":
+				outcome = "REFUND_SETTLED"
+			case "FAILED":
+				outcome = "REFUND_FAILED"
+			default:
+				return ResolvePaymentCommand{}, false
+			}
+		}
+		refundID := in.IdempotencyKey
+		if hasExternal && ext.IdempotencyKey != "" {
+			refundID = ext.IdempotencyKey
+		}
+		reference := in.ProviderReference
+		if hasExternal {
+			reference = ext.ProviderReference
+		}
+		return ResolvePaymentCommand{
+			TenantID:          run.TenantID,
+			PaymentID:         paymentID,
+			ProviderReference: reference,
+			Operation:         "REFUND",
+			Outcome:           outcome,
+			RefundID:          refundID,
+		}, true
+	}
+	outcome := "FAILED"
+	if hasExternal {
+		switch ext.Status {
+		case "SUCCEEDED":
+			switch in.Operation {
+			case "AUTHORIZE":
+				outcome = "AUTHORIZED"
+			case "CAPTURE":
+				outcome = "CAPTURED"
+			default:
+				return ResolvePaymentCommand{}, false
+			}
+		case "FAILED":
+			outcome = "FAILED"
+		default:
+			return ResolvePaymentCommand{}, false
+		}
+	}
+	reference := in.ProviderReference
+	if hasExternal {
+		reference = ext.ProviderReference
+	}
+	return ResolvePaymentCommand{
+		TenantID:          run.TenantID,
+		PaymentID:         paymentID,
+		ProviderReference: reference,
+		Operation:         in.Operation,
+		Outcome:           outcome,
+	}, true
+}
+
+// ResolveDiscrepancyCommand resolves a discrepancy manually with an audited
+// reason.
+type ResolveDiscrepancyCommand struct {
+	TenantID      string
+	DiscrepancyID string
+	Actor         string
+	Resolution    string
+	Reason        string
+}
+
+// ResolveDiscrepancy marks an OPEN discrepancy as RESOLVED_MANUAL and records
+// an audit entry in the same transaction.
+func (s *ReconciliationService) ResolveDiscrepancy(ctx context.Context, cmd ResolveDiscrepancyCommand) (domain.Discrepancy, error) {
+	if cmd.TenantID == "" || cmd.DiscrepancyID == "" {
+		return domain.Discrepancy{}, fmt.Errorf("%w: tenant and discrepancy are required", domain.ErrInvalidArgument)
+	}
+	reason := strings.TrimSpace(cmd.Reason)
+	if reason == "" {
+		return domain.Discrepancy{}, fmt.Errorf("%w: reason is required", domain.ErrInvalidArgument)
+	}
+	resolution := strings.TrimSpace(cmd.Resolution)
+	if resolution == "" {
+		resolution = "MANUAL"
+	}
+	actor := strings.TrimSpace(cmd.Actor)
+	if actor == "" {
+		return domain.Discrepancy{}, fmt.Errorf("%w: actor is required", domain.ErrInvalidArgument)
+	}
+	now := s.clock.Now().UTC()
+	var resolved domain.Discrepancy
+	err := s.uow.WithinTenantTx(ctx, cmd.TenantID, func(ctx context.Context) error {
+		discrepancy, err := s.discrepancies.GetDiscrepancyForUpdate(ctx, cmd.TenantID, cmd.DiscrepancyID)
+		if err != nil {
+			return err
+		}
+		if discrepancy.Status != domain.DiscrepancyOpen {
+			return fmt.Errorf("%w: discrepancy is already %s", ErrDiscrepancyConflict, discrepancy.Status)
+		}
+		discrepancy.Status = domain.DiscrepancyResolvedManual
+		discrepancy.Resolution = resolution
+		discrepancy.ResolvedBy = actor
+		discrepancy.Reason = reason
+		discrepancy.ResolvedAt = &now
+		if err := s.discrepancies.UpdateDiscrepancy(ctx, discrepancy); err != nil {
+			return err
+		}
+		if err := s.audit.Record(ctx, cmd.TenantID, actor, "reconciliation.discrepancy.resolved", "reconciliation_discrepancy", discrepancy.ID, reason); err != nil {
+			return err
+		}
+		resolved = discrepancy
+		return nil
+	})
+	if err != nil {
+		return domain.Discrepancy{}, err
+	}
+	return resolved, nil
 }
 
 func (s *ReconciliationService) failRun(ctx context.Context, run domain.Run, reason string) {

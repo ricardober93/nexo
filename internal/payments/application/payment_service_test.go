@@ -227,6 +227,17 @@ func (r *fakeAttempts) Update(_ context.Context, a domain.PaymentAttempt) error 
 	return nil
 }
 
+func (r *fakeAttempts) LatestByPayment(ctx context.Context, tenantID, paymentID string) (domain.PaymentAttempt, error) {
+	all, err := r.ListByPayment(ctx, tenantID, paymentID, nil, 0)
+	if err != nil {
+		return domain.PaymentAttempt{}, err
+	}
+	if len(all) == 0 {
+		return domain.PaymentAttempt{}, ErrAttemptNotFound
+	}
+	return all[len(all)-1], nil
+}
+
 func (r *fakeAttempts) ListByPayment(_ context.Context, tenantID, paymentID string, after *AttemptCursor, limit int) ([]domain.PaymentAttempt, error) {
 	var out []domain.PaymentAttempt
 	for _, a := range r.items {
@@ -249,7 +260,7 @@ func (r *fakeAttempts) ListByPayment(_ context.Context, tenantID, paymentID stri
 		}
 		return out[i].ID < out[j].ID
 	})
-	if len(out) > limit {
+	if limit > 0 && len(out) > limit {
 		out = out[:limit]
 	}
 	return out, nil
@@ -595,7 +606,7 @@ func (r *fakeProviderOperations) FinishByAttempt(_ context.Context, tenantID, at
 	if !ok {
 		return nil
 	}
-	if op.State != ProviderOperationPending {
+	if op.State != ProviderOperationPending && op.State != ProviderOperationUnknown {
 		return nil
 	}
 	op.State = state

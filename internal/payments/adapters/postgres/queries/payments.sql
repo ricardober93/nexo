@@ -74,6 +74,14 @@ SET status = $3,
     updated_at = $6
 WHERE tenant_id = $1 AND id = $2;
 
+-- name: GetLatestAttemptByPayment :one
+SELECT id, tenant_id, payment_id, provider_id, operation, status,
+       provider_reference, failure_class, created_at, updated_at
+FROM payments_attempts
+WHERE tenant_id = $1 AND payment_id = $2
+ORDER BY created_at DESC, id DESC
+LIMIT 1;
+
 -- name: ListAttempts :many
 SELECT id, tenant_id, payment_id, provider_id, operation, status,
        provider_reference, failure_class, created_at, updated_at

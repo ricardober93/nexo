@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"time"
 
+	identitypostgres "github.com/ricardober93/nexo/internal/identity/adapters/postgres"
 	ledgerpostgres "github.com/ricardober93/nexo/internal/ledger/adapters/postgres"
 	ledgerapplication "github.com/ricardober93/nexo/internal/ledger/application"
 	paymenthttp "github.com/ricardober93/nexo/internal/payments/adapters/http"
@@ -23,6 +24,7 @@ import (
 	"github.com/ricardober93/nexo/internal/platform/postgres"
 	"github.com/ricardober93/nexo/internal/providers"
 	"github.com/ricardober93/nexo/internal/providers/adapters/stub"
+	reconciliationidentity "github.com/ricardober93/nexo/internal/reconciliation/adapters/identity"
 	reconciliationpayments "github.com/ricardober93/nexo/internal/reconciliation/adapters/payments"
 	reconciliationpostgres "github.com/ricardober93/nexo/internal/reconciliation/adapters/postgres"
 	reconciliationstatement "github.com/ricardober93/nexo/internal/reconciliation/adapters/statement"
@@ -106,12 +108,51 @@ func run() error {
 	if !ok {
 		return fmt.Errorf("reconciliation: gateway does not implement StatementClient")
 	}
+	defaultProviderID := cfg.DefaultProviderID
+	if defaultProviderID == "" {
+		if strings.TrimSpace(cfg.ProvidersJSON) != "" {
+			configs, parseErr := providers.ParseProviderConfigs(cfg.ProvidersJSON)
+			if parseErr != nil {
+				return parseErr
+			}
+			if len(configs) > 0 {
+				defaultProviderID = configs[0].ID
+			}
+		}
+		if defaultProviderID == "" {
+			defaultProviderID = "stub"
+		}
+	}
+	paymentService, err := application.NewPaymentService(application.Dependencies{
+		Payments:           paymentpostgres.NewPaymentRepository(pool),
+		Attempts:           paymentpostgres.NewAttemptRepository(pool),
+		History:            paymentpostgres.NewHistoryRepository(pool),
+		Merchants:          identitypostgres.NewMerchantDirectory(pool),
+		UnitOfWork:         postgres.NewUnitOfWork(pool),
+		Clock:              clock.System{},
+		IDs:                idgen.UUIDv7{},
+		Gateway:            gateway,
+		DefaultProviderID:  defaultProviderID,
+		Idempotency:        paymentpostgres.NewIdempotencyStore(pool),
+		ProviderOperations: paymentpostgres.NewProviderOperationRepository(pool),
+		Refunds:            paymentpostgres.NewRefundRepository(pool),
+		Events:             outbox.NewPublisher(pool),
+		Presenter:          paymenthttp.Presenter{},
+		Ledger:             ledgerService,
+		Fees:               feeSchedule,
+		Reconciliation:     paymentpostgres.NewReconciliationRepository(pool),
+	})
+	if err != nil {
+		return err
+	}
 	reconciliationService, err := reconciliationapplication.NewReconciliationService(reconciliationapplication.Dependencies{
 		Runs:          reconciliationpostgres.NewRepository(pool),
 		Discrepancies: reconciliationpostgres.NewRepository(pool),
 		ExternalOps:   reconciliationpostgres.NewRepository(pool),
-		InternalOps:   reconciliationpayments.NewSource(paymentpostgres.NewReconciliationRepository(pool)),
+		InternalOps:   reconciliationpayments.NewSource(paymentService),
 		Statements:    reconciliationstatement.NewSource(statementClient),
+		Resolver:      reconciliationpayments.NewResolver(paymentService),
+		Audit:         reconciliationidentity.NewAuditRecorder(identitypostgres.NewAuditRecorder(pool)),
 		UnitOfWork:    postgres.NewUnitOfWork(pool),
 		Clock:         clock.System{},
 		IDs:           idgen.UUIDv7{},

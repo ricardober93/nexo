@@ -137,6 +137,47 @@ func (p *PaymentIntent) ApplyCapture(attemptID string, result AttemptResult, now
 	return nil
 }
 
+// ApplyEvidence applies a definitive provider outcome to a payment in UNKNOWN
+// status using the operation that was in flight when the outcome became
+// uncertain. The payment and attempt transitions remain idempotent at the
+// application layer.
+func (p *PaymentIntent) ApplyEvidence(operation AttemptOperation, result AttemptResult, now time.Time) error {
+	if p.Status != PaymentUnknown {
+		return fmt.Errorf("%w: cannot apply evidence to a payment in status %s", ErrInvalidTransition, p.Status)
+	}
+	if err := result.Validate(); err != nil {
+		return err
+	}
+	if result.Status == AttemptUnknown {
+		return fmt.Errorf("%w: evidence requires a definitive result", ErrInvalidAttemptResult)
+	}
+	switch operation {
+	case OperationAuthorize:
+		if result.Status == AttemptSucceeded {
+			p.Status = PaymentAuthorized
+		} else {
+			p.Status = PaymentFailed
+		}
+	case OperationCapture:
+		if result.Status == AttemptSucceeded {
+			p.CapturedAmount = p.Amount
+			p.Status = PaymentCaptured
+		} else {
+			p.Status = PaymentAuthorized
+		}
+	case OperationCancel:
+		if result.Status == AttemptSucceeded {
+			p.Status = PaymentCanceled
+		} else {
+			p.Status = PaymentAuthorized
+		}
+	default:
+		return fmt.Errorf("%w: unsupported evidence operation %q", ErrInvalidArgument, operation)
+	}
+	p.clearOperation(now)
+	return nil
+}
+
 // CancelBeforeAuthorization cancels a payment that has not been sent to a
 // provider, without creating an external attempt.
 func (p *PaymentIntent) CancelBeforeAuthorization(now time.Time) error {

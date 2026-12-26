@@ -93,6 +93,24 @@ func (r *AttemptRepository) Update(ctx context.Context, a domain.PaymentAttempt)
 	return nil
 }
 
+// LatestByPayment returns the most recent attempt of a payment.
+func (r *AttemptRepository) LatestByPayment(ctx context.Context, tenantID, paymentID string) (domain.PaymentAttempt, error) {
+	if err := postgres.RequireTenant(tenantID); err != nil {
+		return domain.PaymentAttempt{}, err
+	}
+	row, err := r.queries(ctx).GetLatestAttemptByPayment(ctx, paymentstore.GetLatestAttemptByPaymentParams{
+		TenantID:  tenantID,
+		PaymentID: paymentID,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.PaymentAttempt{}, application.ErrAttemptNotFound
+	}
+	if err != nil {
+		return domain.PaymentAttempt{}, fmt.Errorf("get latest attempt: %w", err)
+	}
+	return toDomainAttempt(row), nil
+}
+
 // ListByPayment returns attempts ordered chronologically using keyset pagination.
 func (r *AttemptRepository) ListByPayment(ctx context.Context, tenantID, paymentID string, after *application.AttemptCursor, limit int) ([]domain.PaymentAttempt, error) {
 	if err := postgres.RequireTenant(tenantID); err != nil {

@@ -18,6 +18,7 @@ var (
 	ErrAttemptNotFound  = errors.New("attempt not found")
 	ErrRefundNotFound   = errors.New("refund not found")
 	ErrRefundConflict   = errors.New("refund conflict")
+	ErrEvidenceConflict = errors.New("evidence conflict")
 	ErrMerchantNotFound = errors.New("merchant not found")
 	ErrVersionConflict  = errors.New("version conflict")
 	ErrInvalidCursor    = errors.New("invalid cursor")
@@ -69,6 +70,7 @@ type AttemptRepository interface {
 	GetForUpdate(ctx context.Context, tenantID, id string) (domain.PaymentAttempt, error)
 	Update(ctx context.Context, a domain.PaymentAttempt) error
 	ListByPayment(ctx context.Context, tenantID, paymentID string, after *AttemptCursor, limit int) ([]domain.PaymentAttempt, error)
+	LatestByPayment(ctx context.Context, tenantID, paymentID string) (domain.PaymentAttempt, error)
 }
 
 // HistoryRepository appends immutable status transitions.

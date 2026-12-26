@@ -38,6 +38,7 @@ import (
 	"github.com/ricardober93/nexo/internal/providers"
 	"github.com/ricardober93/nexo/internal/providers/adapters/stub"
 	reconciliationhttp "github.com/ricardober93/nexo/internal/reconciliation/adapters/http"
+	reconciliationidentity "github.com/ricardober93/nexo/internal/reconciliation/adapters/identity"
 	reconciliationpayments "github.com/ricardober93/nexo/internal/reconciliation/adapters/payments"
 	reconciliationpostgres "github.com/ricardober93/nexo/internal/reconciliation/adapters/postgres"
 	reconciliationstatement "github.com/ricardober93/nexo/internal/reconciliation/adapters/statement"
@@ -153,6 +154,8 @@ func run() error {
 		ExternalOps:   reconciliationpostgres.NewRepository(pool),
 		InternalOps:   reconciliationpayments.NewSource(service),
 		Statements:    reconciliationstatement.NewSource(statementClient),
+		Resolver:      reconciliationpayments.NewResolver(service),
+		Audit:         reconciliationidentity.NewAuditRecorder(identitypostgres.NewAuditRecorder(pool)),
 		UnitOfWork:    postgres.NewUnitOfWork(pool),
 		Clock:         clock.System{},
 		IDs:           idgen.UUIDv7{},

@@ -267,11 +267,17 @@ func (s *PaymentService) ResolveRefundFromEvidence(ctx context.Context, cmd Reso
 	return s.refundDeps().resolveFromEvidence(ctx, cmd)
 }
 
-// ResolveFromEvidence connects refund resolution with the reconciliation
-// PaymentResolver contract for REFUND_SETTLED and REFUND_FAILED outcomes.
+// ResolveFromEvidence connects payment and refund resolution with the
+// reconciliation PaymentResolver contract. Outcomes AUTHORIZED, CAPTURED and
+// FAILED resolve an UNKNOWN payment; REFUND_SETTLED and REFUND_FAILED resolve
+// an open refund.
 func (s *PaymentService) ResolveFromEvidence(ctx context.Context, cmd ResolvePaymentCommand) error {
 	outcome := strings.ToUpper(strings.TrimSpace(cmd.Outcome))
-	if outcome != "REFUND_SETTLED" && outcome != "REFUND_FAILED" {
+	switch outcome {
+	case "AUTHORIZED", "CAPTURED", "FAILED":
+		return s.resolvePaymentFromEvidence(ctx, cmd)
+	case "REFUND_SETTLED", "REFUND_FAILED":
+	default:
 		return fmt.Errorf("%w: unsupported evidence outcome %q", domain.ErrInvalidArgument, cmd.Outcome)
 	}
 	if operation := strings.ToUpper(strings.TrimSpace(cmd.Operation)); operation != "" && operation != "REFUND" {

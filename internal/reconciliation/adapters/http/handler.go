@@ -39,6 +39,12 @@ func (h *Handler) Register(r chi.Router) {
 	r.Post("/reconciliation/runs", h.startRun)
 	r.Get("/reconciliation/runs/{id}", h.getRun)
 	r.Get("/reconciliation/discrepancies", h.listDiscrepancies)
+	r.Post("/reconciliation/discrepancies/{id}/resolve", h.resolveDiscrepancy)
+}
+
+type resolveDiscrepancyRequest struct {
+	Resolution string `json:"resolution"`
+	Reason     string `json:"reason"`
 }
 
 type startRunRequest struct {
@@ -166,6 +172,34 @@ func (h *Handler) listDiscrepancies(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, discrepanciesPageResponse{Data: data, NextCursor: page.NextCursor})
 }
 
+func (h *Handler) resolveDiscrepancy(w http.ResponseWriter, r *http.Request) {
+	principal, ok := auth.PrincipalFrom(r.Context())
+	if !ok {
+		writeProblem(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "Unauthorized", "authentication is required")
+		return
+	}
+	if !h.authorize(w, r, identitydomain.ScopeReconciliationWrite) {
+		return
+	}
+	var req resolveDiscrepancyRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeProblem(w, r, http.StatusBadRequest, "INVALID_REQUEST", "Invalid request", err.Error())
+		return
+	}
+	discrepancy, err := h.service.ResolveDiscrepancy(r.Context(), application.ResolveDiscrepancyCommand{
+		TenantID:      principal.TenantID,
+		DiscrepancyID: chi.URLParam(r, "id"),
+		Actor:         principal.Subject,
+		Resolution:    req.Resolution,
+		Reason:        req.Reason,
+	})
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, toDiscrepancyResponse(discrepancy))
+}
+
 func (h *Handler) authorize(w http.ResponseWriter, r *http.Request, scope identitydomain.Scope) bool {
 	principal, _ := auth.PrincipalFrom(r.Context())
 	if err := h.authorizer.Allow(principal, string(scope)); err != nil {
@@ -179,6 +213,8 @@ func (h *Handler) writeError(w http.ResponseWriter, r *http.Request, err error) 
 	switch {
 	case errors.Is(err, application.ErrRunNotFound), errors.Is(err, application.ErrDiscrepancyNotFound):
 		writeProblem(w, r, http.StatusNotFound, "NOT_FOUND", "Resource not found", "the requested resource does not exist")
+	case errors.Is(err, application.ErrDiscrepancyConflict):
+		writeProblem(w, r, http.StatusConflict, "STATE_CONFLICT", "Discrepancy conflict", err.Error())
 	case errors.Is(err, application.ErrInvalidCursor):
 		writeProblem(w, r, http.StatusBadRequest, "INVALID_REQUEST", "Invalid request", "cursor is invalid")
 	case errors.Is(err, domain.ErrInvalidArgument):

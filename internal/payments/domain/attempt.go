@@ -69,9 +69,10 @@ func NewPaymentAttempt(id, tenantID, paymentID, providerID string, operation Att
 	}, nil
 }
 
-// ApplyResult records the outcome of a PENDING attempt.
+// ApplyResult records the outcome of a PENDING or UNKNOWN attempt. UNKNOWN
+// attempts are resolved when external evidence confirms the outcome.
 func (a *PaymentAttempt) ApplyResult(result AttemptResult, now time.Time) error {
-	if a.Status != AttemptPending {
+	if a.Status != AttemptPending && a.Status != AttemptUnknown {
 		return fmt.Errorf("%w: attempt %s is already in status %s", ErrInvalidTransition, a.ID, a.Status)
 	}
 	if err := result.Validate(); err != nil {

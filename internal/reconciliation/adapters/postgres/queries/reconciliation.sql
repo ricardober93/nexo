@@ -61,6 +61,28 @@ INSERT INTO reconciliation_discrepancies (
 )
 ON CONFLICT DO NOTHING;
 
+-- name: GetOpenReconciliationDiscrepancy :one
+SELECT id, tenant_id, run_id, provider_id, payment_id, external_ref, internal_ref,
+       type, status, resolution, resolved_by, reason, created_at, resolved_at
+FROM reconciliation_discrepancies
+WHERE tenant_id = $1 AND provider_id = $2 AND external_ref = $3 AND type = $4 AND status = 'OPEN';
+
+-- name: GetReconciliationDiscrepancyForUpdate :one
+SELECT id, tenant_id, run_id, provider_id, payment_id, external_ref, internal_ref,
+       type, status, resolution, resolved_by, reason, created_at, resolved_at
+FROM reconciliation_discrepancies
+WHERE tenant_id = $1 AND id = $2
+FOR UPDATE;
+
+-- name: UpdateReconciliationDiscrepancy :execrows
+UPDATE reconciliation_discrepancies
+SET status = $3,
+    resolution = $4,
+    resolved_by = $5,
+    reason = $6,
+    resolved_at = $7
+WHERE tenant_id = $1 AND id = $2;
+
 -- name: ListReconciliationDiscrepancies :many
 SELECT id, tenant_id, run_id, provider_id, payment_id, external_ref, internal_ref,
        type, status, resolution, resolved_by, reason, created_at, resolved_at

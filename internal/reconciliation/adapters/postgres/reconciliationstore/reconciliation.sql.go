@@ -128,6 +128,82 @@ func (q *Queries) DeleteExternalOperationsForRun(ctx context.Context, arg Delete
 	return err
 }
 
+const getOpenReconciliationDiscrepancy = `-- name: GetOpenReconciliationDiscrepancy :one
+SELECT id, tenant_id, run_id, provider_id, payment_id, external_ref, internal_ref,
+       type, status, resolution, resolved_by, reason, created_at, resolved_at
+FROM reconciliation_discrepancies
+WHERE tenant_id = $1 AND provider_id = $2 AND external_ref = $3 AND type = $4 AND status = 'OPEN'
+`
+
+type GetOpenReconciliationDiscrepancyParams struct {
+	TenantID    string
+	ProviderID  string
+	ExternalRef string
+	Type        string
+}
+
+func (q *Queries) GetOpenReconciliationDiscrepancy(ctx context.Context, arg GetOpenReconciliationDiscrepancyParams) (ReconciliationDiscrepancy, error) {
+	row := q.db.QueryRow(ctx, getOpenReconciliationDiscrepancy,
+		arg.TenantID,
+		arg.ProviderID,
+		arg.ExternalRef,
+		arg.Type,
+	)
+	var i ReconciliationDiscrepancy
+	err := row.Scan(
+		&i.ID,
+		&i.TenantID,
+		&i.RunID,
+		&i.ProviderID,
+		&i.PaymentID,
+		&i.ExternalRef,
+		&i.InternalRef,
+		&i.Type,
+		&i.Status,
+		&i.Resolution,
+		&i.ResolvedBy,
+		&i.Reason,
+		&i.CreatedAt,
+		&i.ResolvedAt,
+	)
+	return i, err
+}
+
+const getReconciliationDiscrepancyForUpdate = `-- name: GetReconciliationDiscrepancyForUpdate :one
+SELECT id, tenant_id, run_id, provider_id, payment_id, external_ref, internal_ref,
+       type, status, resolution, resolved_by, reason, created_at, resolved_at
+FROM reconciliation_discrepancies
+WHERE tenant_id = $1 AND id = $2
+FOR UPDATE
+`
+
+type GetReconciliationDiscrepancyForUpdateParams struct {
+	TenantID string
+	ID       string
+}
+
+func (q *Queries) GetReconciliationDiscrepancyForUpdate(ctx context.Context, arg GetReconciliationDiscrepancyForUpdateParams) (ReconciliationDiscrepancy, error) {
+	row := q.db.QueryRow(ctx, getReconciliationDiscrepancyForUpdate, arg.TenantID, arg.ID)
+	var i ReconciliationDiscrepancy
+	err := row.Scan(
+		&i.ID,
+		&i.TenantID,
+		&i.RunID,
+		&i.ProviderID,
+		&i.PaymentID,
+		&i.ExternalRef,
+		&i.InternalRef,
+		&i.Type,
+		&i.Status,
+		&i.Resolution,
+		&i.ResolvedBy,
+		&i.Reason,
+		&i.CreatedAt,
+		&i.ResolvedAt,
+	)
+	return i, err
+}
+
 const getReconciliationRun = `-- name: GetReconciliationRun :one
 SELECT id, tenant_id, provider_id, period_start, period_end, status,
        checked, matched, discrepancy_count, error, created_at, started_at, finished_at
@@ -316,6 +392,42 @@ func (q *Queries) ListReconciliationDiscrepancies(ctx context.Context, arg ListR
 		return nil, err
 	}
 	return items, nil
+}
+
+const updateReconciliationDiscrepancy = `-- name: UpdateReconciliationDiscrepancy :execrows
+UPDATE reconciliation_discrepancies
+SET status = $3,
+    resolution = $4,
+    resolved_by = $5,
+    reason = $6,
+    resolved_at = $7
+WHERE tenant_id = $1 AND id = $2
+`
+
+type UpdateReconciliationDiscrepancyParams struct {
+	TenantID   string
+	ID         string
+	Status     string
+	Resolution string
+	ResolvedBy string
+	Reason     string
+	ResolvedAt *time.Time
+}
+
+func (q *Queries) UpdateReconciliationDiscrepancy(ctx context.Context, arg UpdateReconciliationDiscrepancyParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateReconciliationDiscrepancy,
+		arg.TenantID,
+		arg.ID,
+		arg.Status,
+		arg.Resolution,
+		arg.ResolvedBy,
+		arg.Reason,
+		arg.ResolvedAt,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const updateReconciliationRun = `-- name: UpdateReconciliationRun :execrows

@@ -15,7 +15,7 @@ implemented_by:
     name: "DeepSeek V4.1 Flash"
     version: "1214"
     reasoning_effort: "high"
-last_implementation_at: "2026-12-26T00:33:04Z"
+last_implementation_at: "2026-12-26T00:44:41Z"
 ---
 
 # Conciliacion de pagos
@@ -126,15 +126,15 @@ type ResolveDiscrepancyCommand struct { TenantID, DiscrepancyID, Actor, Resoluti
 
 - `tests/integration/reconciliation_resolution_test.go`: pago UNKNOWN con evidencia externa de autorizacion pasa a AUTHORIZED y completa el intento; con evidencia de captura pasa a CAPTURED con un solo asiento; con evidencia de rechazo o ausencia pasa a FAILED; procesar dos veces la misma evidencia no duplica estado ni asientos; un operador autorizado resuelve manualmente con motivo y auditoria; un viewer recibe 403.
 
-- [ ] Implementar `ResolveFromEvidence` en pagos y reembolsos reutilizando las transiciones y referencias unicas existentes.
-- [ ] Implementar la resolucion automatica de discrepancias en `ExecuteRun` con referencia a la evidencia externa e interna.
-- [ ] Implementar `ResolveDiscrepancy` con comprobacion de rol, motivo obligatorio y registro de auditoria.
-- [ ] Exponer `POST /v1/reconciliation/discrepancies/{id}/resolve` y actualizar `contracts/openapi/nexo.yaml`.
-- [ ] Escribir las pruebas de integracion de resolucion automatica y manual con Testcontainers.
-- [ ] Verificar typecheck, lint y todas las suites de pruebas con los comandos de verificacion del proyecto, y comprobar el comportamiento de la fase en la app en ejecucion. Corregir los problemas si los hay.
+- [x] Implementar `ResolveFromEvidence` en pagos y reembolsos reutilizando las transiciones y referencias unicas existentes.
+- [x] Implementar la resolucion automatica de discrepancias en `ExecuteRun` con referencia a la evidencia externa e interna.
+- [x] Implementar `ResolveDiscrepancy` con comprobacion de rol, motivo obligatorio y registro de auditoria.
+- [x] Exponer `POST /v1/reconciliation/discrepancies/{id}/resolve` y actualizar `contracts/openapi/nexo.yaml`.
+- [x] Escribir las pruebas de integracion de resolucion automatica y manual con Testcontainers.
+- [x] Verificar typecheck, lint y todas las suites de pruebas con los comandos de verificacion del proyecto, y comprobar el comportamiento de la fase en la app en ejecucion. Corregir los problemas si los hay.
 
 ## Next step
 
-Run `/openspec-apply-change` to implement the next phase: Phase 2 (Resolucion automatica de UNKNOWN y manual auditada).
+All phases are implemented. Review the change and archive it with `/opsx-archive` (or `/openspec-archive-change`).
 
 La evidencia manda: lo incierto se aclara una sola vez y queda escrito. 🐢 💨

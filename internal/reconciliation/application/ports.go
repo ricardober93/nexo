@@ -14,6 +14,7 @@ import (
 var (
 	ErrRunNotFound         = errors.New("reconciliation run not found")
 	ErrDiscrepancyNotFound = errors.New("reconciliation discrepancy not found")
+	ErrDiscrepancyConflict = errors.New("reconciliation discrepancy conflict")
 	ErrInvalidCursor       = errors.New("invalid cursor")
 )
 
@@ -41,6 +42,30 @@ type RunRepository interface {
 type DiscrepancyRepository interface {
 	InsertDiscrepancies(ctx context.Context, discrepancies []domain.Discrepancy) error
 	ListDiscrepancies(ctx context.Context, tenantID string, filter DiscrepancyFilter, after *DiscrepancyCursor, limit int) ([]domain.Discrepancy, error)
+	GetOpenDiscrepancy(ctx context.Context, tenantID, providerID, externalRef, discrepancyType string) (domain.Discrepancy, error)
+	GetDiscrepancyForUpdate(ctx context.Context, tenantID, discrepancyID string) (domain.Discrepancy, error)
+	UpdateDiscrepancy(ctx context.Context, discrepancy domain.Discrepancy) error
+}
+
+// ResolvePaymentCommand is the reconciliation-facing evidence command for
+// payments and refunds.
+type ResolvePaymentCommand struct {
+	TenantID          string
+	PaymentID         string
+	ProviderReference string
+	Operation         string
+	Outcome           string
+	RefundID          string
+}
+
+// PaymentResolver applies external evidence to an uncertain payment or refund.
+type PaymentResolver interface {
+	ResolveFromEvidence(ctx context.Context, cmd ResolvePaymentCommand) error
+}
+
+// AuditRecorder persists manual resolution audit records.
+type AuditRecorder interface {
+	Record(ctx context.Context, tenantID, actor, action, resourceType, resourceID, reason string) error
 }
 
 // DiscrepancyFilter narrows the discrepancy list.

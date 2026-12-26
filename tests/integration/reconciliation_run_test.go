@@ -55,8 +55,8 @@ func startReconciliationRun(t *testing.T, api *apiClient, providerID string, fro
 	t.Helper()
 	return api.do(http.MethodPost, "/v1/reconciliation/runs", map[string]any{
 		"provider_id":  providerID,
-		"period_start": from.UTC().Format(time.RFC3339),
-		"period_end":   to.UTC().Format(time.RFC3339),
+		"period_start": from.UTC().Format(time.RFC3339Nano),
+		"period_end":   to.UTC().Format(time.RFC3339Nano),
 	})
 }
 
@@ -199,8 +199,17 @@ func TestReconciliationRunClassifiesAndIsIdempotent(t *testing.T) {
 	waitFor(t, 10*time.Second, "repeat reconciliation run completed", func() bool {
 		return scalarString(t, `SELECT status FROM reconciliation_runs WHERE tenant_id = $1 AND id = $2`, tenantID, repeat.ID) == "COMPLETED"
 	})
-	if got := scalarInt(t, `SELECT count(*) FROM reconciliation_discrepancies WHERE tenant_id = $1 AND status = 'OPEN'`, tenantID); got != 2 {
-		t.Fatalf("open discrepancies after repeat = %d, want 2", got)
+	// The UNKNOWN authorization discrepancy is resolved automatically from
+	// provider evidence; the external-only discrepancy stays open and the
+	// repeat run does not duplicate it.
+	if got := scalarInt(t, `SELECT count(*) FROM reconciliation_discrepancies WHERE tenant_id = $1 AND status = 'OPEN'`, tenantID); got != 1 {
+		t.Fatalf("open discrepancies after repeat = %d, want 1", got)
+	}
+	if got := scalarInt(t, `SELECT count(*) FROM reconciliation_discrepancies WHERE tenant_id = $1`, tenantID); got != 2 {
+		t.Fatalf("total discrepancies after repeat = %d, want 2", got)
+	}
+	if got := scalarString(t, `SELECT status FROM reconciliation_discrepancies WHERE tenant_id = $1 AND type = 'STATUS_MISMATCH'`, tenantID); got != "RESOLVED_AUTO" {
+		t.Fatalf("status mismatch discrepancy after run = %s, want RESOLVED_AUTO", got)
 	}
 	if err := worker.stop(); err != nil {
 		t.Fatalf("worker graceful stop error = %v", err)
