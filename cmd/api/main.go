@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	_ "net/http/pprof"
 	"os"
 	"os/signal"
 	"strings"
@@ -285,6 +286,20 @@ func run() error {
 	webhookHandler := webhookhttp.NewHandler(webhookService, logger, authorizer)
 	routingHandler := routinghttp.NewHandler(routingService, logger, authorizer)
 	rHandler := riskhttp.NewHandler(riskService, logger, authorizer)
+
+	if cfg.ProfileAddr != "" {
+		profileServer := &http.Server{
+			Addr:              cfg.ProfileAddr,
+			Handler:           http.DefaultServeMux,
+			ReadHeaderTimeout: 5 * time.Second,
+		}
+		go func() {
+			if err := profileServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				logger.Error("profile_server_failed", "error", err)
+			}
+		}()
+		logger.Info("profile_server_started", "addr", cfg.ProfileAddr)
+	}
 
 	server := &httpserver.Server{
 		HTTP: &http.Server{

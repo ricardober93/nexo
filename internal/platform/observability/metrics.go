@@ -2,6 +2,7 @@ package observability
 
 import (
 	"context"
+	runtimemetrics "runtime/metrics"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -168,7 +169,62 @@ func RegisterDatabaseMetrics(pool *pgxpool.Pool) error {
 	if err != nil {
 		return err
 	}
+	processCPU, err := meter.Float64ObservableCounter("nexo_process_cpu_seconds",
+		metric.WithDescription("Go process CPU seconds consumed by the service"))
+	if err != nil {
+		return err
+	}
+	processMemory, err := meter.Int64ObservableGauge("nexo_process_memory_bytes",
+		metric.WithDescription("Go process memory bytes in use"))
+	if err != nil {
+		return err
+	}
+	processGC, err := meter.Float64ObservableCounter("nexo_process_gc_cycles",
+		metric.WithDescription("Completed Go garbage collection cycles"))
+	if err != nil {
+		return err
+	}
+	processGoroutines, err := meter.Int64ObservableGauge("nexo_process_goroutines",
+		metric.WithDescription("Current Go goroutines"))
+	if err != nil {
+		return err
+	}
+	dbConnections, err := meter.Int64ObservableGauge("nexo_db_connections",
+		metric.WithDescription("PostgreSQL pool connections by state"))
+	if err != nil {
+		return err
+	}
+	dbAcquires, err := meter.Int64ObservableCounter("nexo_db_connection_acquires",
+		metric.WithDescription("Cumulative PostgreSQL pool acquires"))
+	if err != nil {
+		return err
+	}
 	_, err = meter.RegisterCallback(func(ctx context.Context, observer metric.Observer) error {
+		cpuTotal, okTotal := readRuntimeFloat("/cpu/classes/total:cpu-seconds")
+		cpuIdle, okIdle := readRuntimeFloat("/cpu/classes/idle:cpu-seconds")
+		if okTotal && okIdle && cpuTotal >= cpuIdle {
+			observer.ObserveFloat64(processCPU, cpuTotal-cpuIdle)
+		}
+		if memory, ok := readRuntimeFloat("/memory/classes/total:bytes"); ok {
+			observer.ObserveInt64(processMemory, int64(memory))
+		}
+		if cycles, ok := readRuntimeFloat("/gc/cycles/total:gc-cycles"); ok {
+			observer.ObserveFloat64(processGC, cycles)
+		}
+		if goroutines, ok := readRuntimeFloat("/sched/goroutines:goroutines"); ok {
+			observer.ObserveInt64(processGoroutines, int64(goroutines))
+		}
+		stats := pool.Stat()
+		for state, value := range map[string]int64{
+			"total":    int64(stats.TotalConns()),
+			"acquired": int64(stats.AcquiredConns()),
+			"idle":     int64(stats.IdleConns()),
+			"max":      int64(stats.MaxConns()),
+			"creating": int64(stats.ConstructingConns()),
+		} {
+			observer.ObserveInt64(dbConnections, value, metric.WithAttributes(attribute.String("state", state)))
+		}
+		observer.ObserveInt64(dbAcquires, stats.AcquireCount())
 		qctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
 
@@ -230,6 +286,23 @@ func RegisterDatabaseMetrics(pool *pgxpool.Pool) error {
 			rows.Close()
 		}
 		return nil
-	}, outboxPending, outboxOldest, paymentsStatus, unknownPayments, discrepancies)
+	}, outboxPending, outboxOldest, paymentsStatus, unknownPayments, discrepancies,
+		processCPU, processMemory, processGC, processGoroutines, dbConnections, dbAcquires)
 	return err
+}
+
+func readRuntimeFloat(name string) (float64, bool) {
+	sample := []runtimemetrics.Sample{{Name: name}}
+	runtimemetrics.Read(sample)
+	if sample[0].Value.Kind() == runtimemetrics.KindBad {
+		return 0, false
+	}
+	switch sample[0].Value.Kind() {
+	case runtimemetrics.KindFloat64:
+		return sample[0].Value.Float64(), true
+	case runtimemetrics.KindUint64:
+		return float64(sample[0].Value.Uint64()), true
+	default:
+		return 0, false
+	}
 }

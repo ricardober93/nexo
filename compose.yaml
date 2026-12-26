@@ -111,10 +111,12 @@ services:
       NEXO_WORKERS_MAX_GOROUTINES: "4"
       OTLP_ENDPOINT: "http://otel-collector:4318"
       NEXO_LOG_FILE: "/var/log/nexo/api.log"
+      NEXO_PROFILE_ADDR: "${NEXO_PROFILE_ADDR:-}"
     volumes:
       - nexo-logs:/var/log/nexo
     ports:
       - "${NEXO_API_PORT:-8080}:8080"
+      - "${NEXO_PROFILE_PORT:-16060}:6060"
     depends_on:
       postgres:
         condition: service_healthy

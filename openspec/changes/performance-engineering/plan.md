@@ -9,6 +9,13 @@ created_by:
     name: "DeepSeek V4.1 Flash"
     version: "1214"
     reasoning_effort: "high"
+implemented_by:
+  tool: "OpenCode"
+  model:
+    name: "DeepSeek V4.1 Flash"
+    version: "1214"
+    reasoning_effort: "high"
+last_implementation_at: "2026-12-26T21:37:27Z"
 ---
 
 # Ingenieria de rendimiento
@@ -54,13 +61,13 @@ export function capturePayment(baseUrl: string, token: string, id: string, idemp
 - `tests/performance/invariants_test.go`: tras una ejecucion de carga se verifican duplicados, asientos balanceados y pagos confirmados sin asiento; una violacion hace fallar la prueba.
 - `scripts/bench.sh baseline`: genera un reporte con throughput, p50, p95, p99, errores, hardware, configuracion y fecha.
 
-- [ ] Implementar la libreria de cliente k6 y el escenario `baseline.js` con umbrales de error y percentiles.
-- [ ] Implementar los benchmarks de Go de dominio de pagos, casos de uso criticos y ledger.
-- [ ] Implementar `scripts/bench.sh` con levantamiento de Compose, ejecucion de k6, recogida de metricas y generacion del reporte.
-- [ ] Implementar la verificacion de invariantes financieras al finalizar la carga reutilizando las comprobaciones de `tests/chaos/harness`.
-- [ ] Documentar la metodologia y el entorno de referencia en `docs/benchmarks/README.md`.
-- [ ] Escribir las pruebas del generador de reportes y de la verificacion de invariantes.
-- [ ] Verificar typecheck, lint y todas las suites de pruebas con los comandos de verificacion del proyecto, y comprobar el comportamiento de la fase en la app en ejecucion. Corregir los problemas si los hay.
+- [x] Implementar la libreria de cliente k6 y el escenario `baseline.js` con umbrales de error y percentiles.
+- [x] Implementar los benchmarks de Go de dominio de pagos, casos de uso criticos y ledger.
+- [x] Implementar `scripts/bench.sh` con levantamiento de Compose, ejecucion de k6, recogida de metricas y generacion del reporte.
+- [x] Implementar la verificacion de invariantes financieras al finalizar la carga reutilizando las comprobaciones de `tests/chaos/harness`.
+- [x] Documentar la metodologia y el entorno de referencia en `docs/benchmarks/README.md`.
+- [x] Escribir las pruebas del generador de reportes y de la verificacion de invariantes.
+- [x] Verificar typecheck, lint y todas las suites de pruebas con los comandos de verificacion del proyecto, y comprobar el comportamiento de la fase en la app en ejecucion. Corregir los problemas si los hay.
 
 ### Phase 2: Carga sostenida, estres, profiling y reportes comparativos
 
@@ -94,6 +101,6 @@ Entrega los escenarios de 60 minutos y estres, la recoleccion de perfiles de CPU
 
 ## Next step
 
-Run `/openspec-apply-change` to implement the first phase.
+Implementar la Fase 2: escenarios `sustained.js` y `stress.js`, `scripts/profile.sh`, comparacion antes y despues de optimizaciones y publicacion de resultados reales y limitaciones en `docs/benchmarks/README.md`.
 
 Medir primero, optimizar despues y publicar solo lo que de verdad corrio. 🐢 💨

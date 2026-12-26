@@ -94,6 +94,7 @@ type Config struct {
 	LogLevel                      string
 	OTLPEndpoint                  string
 	WorkerMetricsAddr             string
+	ProfileAddr                   string
 	ShutdownTimeout               time.Duration
 }
 
@@ -116,6 +117,7 @@ func FromEnv() (Config, error) {
 		LogLevel:                      getenv("NEXO_LOG_LEVEL", "info"),
 		OTLPEndpoint:                  os.Getenv("OTLP_ENDPOINT"),
 		WorkerMetricsAddr:             getenv("NEXO_WORKER_METRICS_ADDR", ""),
+		ProfileAddr:                   getenv("NEXO_PROFILE_ADDR", ""),
 		ShutdownTimeout:               10 * time.Second,
 		IdempotencyWaitTimeout:        5 * time.Second,
 		IdempotencyLease:              60 * time.Second,

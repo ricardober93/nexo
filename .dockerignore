@@ -2,6 +2,8 @@
 .opencode
 bin
 dist
+web/node_modules
+web/dist
 *.test
 *.out
 .DS_Store
