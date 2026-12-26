@@ -36,6 +36,7 @@ type Dependencies struct {
 	Ledger                 LedgerPoster
 	Fees                   CaptureFeeSchedule
 	Reconciliation         ReconciliationSource
+	Router                 RouteSelector
 	IdempotencyWaitTimeout time.Duration
 	IdempotencyTTL         time.Duration
 	IdempotencyLease       time.Duration
@@ -61,6 +62,7 @@ type PaymentService struct {
 	ledger                 LedgerPoster
 	fees                   CaptureFeeSchedule
 	reconciliation         ReconciliationSource
+	router                 RouteSelector
 	idempotencyWaitTimeout time.Duration
 	idempotencyTTL         time.Duration
 	idempotencyLease       time.Duration
@@ -113,6 +115,7 @@ func NewPaymentService(deps Dependencies) (*PaymentService, error) {
 		ledger:                 deps.Ledger,
 		fees:                   deps.Fees,
 		reconciliation:         deps.Reconciliation,
+		router:                 deps.Router,
 		idempotencyWaitTimeout: waitTimeout,
 		idempotencyTTL:         recordTTL,
 		idempotencyLease:       leaseTTL,
@@ -254,6 +257,7 @@ func (s *PaymentService) AuthorizePayment(ctx context.Context, cmd AuthorizePaym
 
 	attemptID := s.ids.NewID("att")
 	now := s.clock.Now()
+	providerID := s.defaultProviderID
 	var (
 		reserved domain.PaymentIntent
 		existing IdempotencyRecord
@@ -288,6 +292,17 @@ func (s *PaymentService) AuthorizePayment(ctx context.Context, cmd AuthorizePaym
 		}
 		expectedVersion := payment.Version
 		from := payment.Status
+		providerID = s.defaultProviderID
+		if s.router != nil {
+			selected, selectErr := s.router.SelectProvider(ctx, RouteSelectionCommand{
+				TenantID: cmd.TenantID, PaymentID: cmd.PaymentID, Operation: "AUTHORIZE",
+				Amount: payment.Amount, RequiredOperations: []string{"AUTHORIZE"},
+			})
+			if selectErr != nil {
+				return selectErr
+			}
+			providerID = selected
+		}
 		if err := payment.BeginAuthorization(attemptID, now); err != nil {
 			return err
 		}
@@ -295,15 +310,15 @@ func (s *PaymentService) AuthorizePayment(ctx context.Context, cmd AuthorizePaym
 			return err
 		}
 
-		attempt, err := domain.NewPaymentAttempt(attemptID, cmd.TenantID, cmd.PaymentID, s.defaultProviderID, domain.OperationAuthorize, now)
+		attempt, err := domain.NewPaymentAttempt(attemptID, cmd.TenantID, cmd.PaymentID, providerID, domain.OperationAuthorize, now)
 		if err != nil {
 			return err
 		}
 		if err := s.attempts.Create(ctx, attempt); err != nil {
 			return err
 		}
-		if err := s.createProviderOperation(ctx, cmd.TenantID, payment, attemptID, domain.OperationAuthorize, now, providerAuthorizePayload{
-			ProviderID: s.defaultProviderID,
+		if err := s.createProviderOperation(ctx, cmd.TenantID, payment, attemptID, domain.OperationAuthorize, now, providerID, providerAuthorizePayload{
+			ProviderID: providerID,
 			PaymentID:  payment.ID,
 			Reference:  payment.Reference,
 			Amount: moneyPayload{
@@ -336,7 +351,7 @@ func (s *PaymentService) AuthorizePayment(ctx context.Context, cmd AuthorizePaym
 	}
 
 	result, callErr := s.gateway.Authorize(ctx, providers.AuthorizeRequest{
-		ProviderID:     s.defaultProviderID,
+		ProviderID:     providerID,
 		IdempotencyKey: providerIdempotencyKey(attemptID),
 		PaymentID:      reserved.ID,
 		Reference:      reserved.Reference,
@@ -408,7 +423,7 @@ func (s *PaymentService) CapturePayment(ctx context.Context, cmd CapturePaymentC
 		if err := s.attempts.Create(ctx, attempt); err != nil {
 			return err
 		}
-		if err := s.createProviderOperation(ctx, cmd.TenantID, payment, attemptID, domain.OperationCapture, now, providerCapturePayload{
+		if err := s.createProviderOperation(ctx, cmd.TenantID, payment, attemptID, domain.OperationCapture, now, s.defaultProviderID, providerCapturePayload{
 			ProviderID: s.defaultProviderID,
 			PaymentID:  payment.ID,
 			Amount: moneyPayload{
@@ -518,7 +533,7 @@ func (s *PaymentService) CancelPayment(ctx context.Context, cmd PaymentOperation
 		if err := s.attempts.Create(ctx, attempt); err != nil {
 			return err
 		}
-		if err := s.createProviderOperation(ctx, cmd.TenantID, p, attemptID, domain.OperationCancel, now, providerCancelPayload{
+		if err := s.createProviderOperation(ctx, cmd.TenantID, p, attemptID, domain.OperationCancel, now, s.defaultProviderID, providerCancelPayload{
 			ProviderID: s.defaultProviderID,
 			PaymentID:  p.ID,
 		}); err != nil {
@@ -567,6 +582,7 @@ func (s *PaymentService) createProviderOperation(
 	attemptID string,
 	opType domain.AttemptOperation,
 	now time.Time,
+	providerID string,
 	payload any,
 ) error {
 	requestHash, err := CanonicalPayloadHash(payload)
@@ -578,7 +594,7 @@ func (s *PaymentService) createProviderOperation(
 		TenantID:       tenantID,
 		PaymentID:      payment.ID,
 		AttemptID:      attemptID,
-		ProviderID:     s.defaultProviderID,
+		ProviderID:     providerID,
 		Type:           opType,
 		IdempotencyKey: providerIdempotencyKey(attemptID),
 		RequestHash:    requestHash,

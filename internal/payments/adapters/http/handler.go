@@ -400,6 +400,8 @@ func (h *Handler) writeError(w http.ResponseWriter, r *http.Request, err error) 
 		writeProblem(w, r, http.StatusNotFound, "NOT_FOUND", "Resource not found", "the requested resource does not exist")
 	case errors.Is(err, application.ErrRefundConflict):
 		writeProblem(w, r, http.StatusConflict, "STATE_CONFLICT", "Refund conflict", err.Error())
+	case errors.Is(err, application.ErrNoEligibleProvider):
+		writeProblem(w, r, http.StatusConflict, "STATE_CONFLICT", "No eligible provider", err.Error())
 	case errors.Is(err, application.ErrMerchantNotFound):
 		writeProblem(w, r, http.StatusUnprocessableEntity, "VALIDATION_ERROR", "Validation failed", "merchant does not exist for this tenant")
 	case errors.Is(err, application.ErrInvalidCursor):

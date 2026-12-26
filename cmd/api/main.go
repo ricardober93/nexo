@@ -43,6 +43,11 @@ import (
 	reconciliationpostgres "github.com/ricardober93/nexo/internal/reconciliation/adapters/postgres"
 	reconciliationstatement "github.com/ricardober93/nexo/internal/reconciliation/adapters/statement"
 	reconciliationapplication "github.com/ricardober93/nexo/internal/reconciliation/application"
+	routinghttp "github.com/ricardober93/nexo/internal/routing/adapters/http"
+	routingpayments "github.com/ricardober93/nexo/internal/routing/adapters/payments"
+	routingpostgres "github.com/ricardober93/nexo/internal/routing/adapters/postgres"
+	routingproviders "github.com/ricardober93/nexo/internal/routing/adapters/providers"
+	routingapplication "github.com/ricardober93/nexo/internal/routing/application"
 	webhookcrypto "github.com/ricardober93/nexo/internal/webhooks/adapters/crypto"
 	webhookhttp "github.com/ricardober93/nexo/internal/webhooks/adapters/http"
 	webhookclient "github.com/ricardober93/nexo/internal/webhooks/adapters/httpclient"
@@ -123,6 +128,27 @@ func run() error {
 		return err
 	}
 	ledgerHandler := ledgerhttp.NewHandler(ledgerService, logger, authorizer)
+	routingRepo := routingpostgres.NewRepository(pool)
+	var routingHealth routingapplication.HealthSource = routingproviders.StaticSource{ProviderID: defaultProviderID}
+	if strings.TrimSpace(cfg.ProvidersJSON) != "" {
+		configs, parseErr := providers.ParseProviderConfigs(cfg.ProvidersJSON)
+		if parseErr != nil {
+			return parseErr
+		}
+		registry, regErr := providers.NewRegistry(configs)
+		if regErr != nil {
+			return regErr
+		}
+		routingHealth = routingproviders.NewSource(registry)
+	}
+	routingService, err := routingapplication.NewRoutingService(routingapplication.Dependencies{
+		Policies: routingRepo, Decisions: routingRepo, Health: routingHealth,
+		UnitOfWork: postgres.NewUnitOfWork(pool), Clock: clock.System{}, IDs: idgen.UUIDv7{},
+	})
+	if err != nil {
+		return err
+	}
+	routingRouter := routingpayments.NewRouter(routingService)
 
 	service, err := application.NewPaymentService(application.Dependencies{
 		Payments:               paymentpostgres.NewPaymentRepository(pool),
@@ -142,6 +168,7 @@ func run() error {
 		Ledger:                 ledgerService,
 		Fees:                   feeSchedule,
 		Reconciliation:         paymentpostgres.NewReconciliationRepository(pool),
+		Router:                 routingRouter,
 		IdempotencyWaitTimeout: cfg.IdempotencyWaitTimeout,
 		IdempotencyLease:       cfg.IdempotencyLease,
 		OwnerID:                fmt.Sprintf("%s-api-%d", cfg.InstanceID, os.Getpid()),
@@ -193,10 +220,11 @@ func run() error {
 		return err
 	}
 	webhookHandler := webhookhttp.NewHandler(webhookService, logger, authorizer)
+	routingHandler := routinghttp.NewHandler(routingService, logger, authorizer)
 
 	server := &http.Server{
 		Addr:              cfg.HTTPAddr,
-		Handler:           buildRouter(cfg, logger, pool, service, ledgerHandler, reconciliationHandler, webhookHandler, authenticator, apiKeyService, authorizer, devIssuer, limiter),
+		Handler:           buildRouter(cfg, logger, pool, service, ledgerHandler, reconciliationHandler, webhookHandler, routingHandler, authenticator, apiKeyService, authorizer, devIssuer, limiter),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      30 * time.Second,
@@ -237,6 +265,7 @@ func buildRouter(
 	ledgerHandler *ledgerhttp.Handler,
 	reconciliationHandler *reconciliationhttp.Handler,
 	webhookHandler *webhookhttp.Handler,
+	routingHandler *routinghttp.Handler,
 	authenticator *identityhttp.Authenticator,
 	apiKeyService *identityapplication.APIKeyService,
 	authorizer identityapplication.Authorizer,
@@ -286,6 +315,7 @@ func buildRouter(
 		ledgerHandler.Register(r)
 		reconciliationHandler.Register(r)
 		webhookHandler.Register(r)
+		routingHandler.Register(r)
 		identityhttp.NewAPIKeyHandler(apiKeyService, authorizer, logger).Register(r)
 	})
 	return r

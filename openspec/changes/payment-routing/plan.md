@@ -9,6 +9,13 @@ created_by:
     name: "DeepSeek V4.1 Flash"
     version: "1214"
     reasoning_effort: "high"
+implemented_by:
+  tool: "OpenCode"
+  model:
+    name: "DeepSeek V4.1 Flash"
+    version: "1214"
+    reasoning_effort: "high"
+last_implementation_at: "2026-12-26T02:37:37Z"
 ---
 
 # Ruteo determinista de pagos
@@ -85,14 +92,14 @@ type HealthSource interface {
 - `internal/routing/domain/route_test.go`: descarte por moneda, operacion, limites y salud; ranking por costo, latencia y exito; desempate por identificador; misma entrada produce la misma decision; sin candidatos devuelve error.
 - `tests/integration/routing_authorize_test.go` (PostgreSQL + API HTTP + simuladores): autorizar registra la decision y llama al proveedor elegido; dos autorizaciones con el mismo snapshot eligen el mismo proveedor; sin candidatos responde conflicto sin llamar a ningun proveedor; `GET /v1/payments/{id}/routing` devuelve la explicacion.
 
-- [ ] Crear las migraciones `routing_policies` y `routing_decisions` con la unicidad de version por tenant.
-- [ ] Implementar el dominio de ruteo con filtros, ranking, desempate y explicacion, y sus pruebas de tabla.
-- [ ] Sembrar una politica activa por defecto por tenant en la migracion o en el arranque de desarrollo.
-- [ ] Implementar `RoutingService.Route` y `DecisionForPayment` con el puerto `HealthSource` conectado al registro de proveedores.
-- [ ] Integrar la seleccion de proveedor en `AuthorizePayment` antes de crear el intento, reemplazando el proveedor fijo del stub.
-- [ ] Exponer `GET /v1/payments/{id}/routing` y actualizar `contracts/openapi/nexo.yaml`.
-- [ ] Escribir las pruebas de integracion de seleccion, explicacion y ausencia de candidatos contra PostgreSQL y simuladores con Testcontainers.
-- [ ] Verificar typecheck, lint y todas las suites de pruebas con los comandos de verificacion del proyecto, y comprobar el comportamiento de la fase en la app en ejecucion. Corregir los problemas si los hay.
+- [x] Crear las migraciones `routing_policies` y `routing_decisions` con la unicidad de version por tenant.
+- [x] Implementar el dominio de ruteo con filtros, ranking, desempate y explicacion, y sus pruebas de tabla.
+- [x] Sembrar una politica activa por defecto por tenant en la migracion o en el arranque de desarrollo.
+- [x] Implementar `RoutingService.Route` y `DecisionForPayment` con el puerto `HealthSource` conectado al registro de proveedores.
+- [x] Integrar la seleccion de proveedor en `AuthorizePayment` antes de crear el intento, reemplazando el proveedor fijo del stub.
+- [x] Exponer `GET /v1/payments/{id}/routing` y actualizar `contracts/openapi/nexo.yaml`.
+- [x] Escribir las pruebas de integracion de seleccion, explicacion y ausencia de candidatos contra PostgreSQL y simuladores con Testcontainers.
+- [x] Verificar typecheck, lint y todas las suites de pruebas con los comandos de verificacion del proyecto, y comprobar el comportamiento de la fase en la app en ejecucion. Corregir los problemas si los hay.
 
 ### Phase 2: Gestion de politicas versionadas por API
 
@@ -128,6 +135,6 @@ type CreatePolicyCommand struct {
 
 ## Next step
 
-Run `/openspec-apply-change` to implement the first phase.
+Run `/openspec-apply-change` to implement the next phase: Phase 2 (Gestion de politicas versionadas por API).
 
 Elegir proveedor sin dados: misma entrada, misma decision, misma explicacion. 🐢 💨

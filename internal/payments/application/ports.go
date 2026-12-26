@@ -14,14 +14,15 @@ import (
 
 // Port-level errors returned by repositories and services.
 var (
-	ErrPaymentNotFound  = errors.New("payment not found")
-	ErrAttemptNotFound  = errors.New("attempt not found")
-	ErrRefundNotFound   = errors.New("refund not found")
-	ErrRefundConflict   = errors.New("refund conflict")
-	ErrEvidenceConflict = errors.New("evidence conflict")
-	ErrMerchantNotFound = errors.New("merchant not found")
-	ErrVersionConflict  = errors.New("version conflict")
-	ErrInvalidCursor    = errors.New("invalid cursor")
+	ErrPaymentNotFound    = errors.New("payment not found")
+	ErrAttemptNotFound    = errors.New("attempt not found")
+	ErrRefundNotFound     = errors.New("refund not found")
+	ErrRefundConflict     = errors.New("refund conflict")
+	ErrEvidenceConflict   = errors.New("evidence conflict")
+	ErrNoEligibleProvider = errors.New("no eligible provider")
+	ErrMerchantNotFound   = errors.New("merchant not found")
+	ErrVersionConflict    = errors.New("version conflict")
+	ErrInvalidCursor      = errors.New("invalid cursor")
 )
 
 // Page is a cursor-paginated result.
@@ -106,6 +107,21 @@ type LedgerPoster interface {
 	RecordCapture(ctx context.Context, cmd ledgerapplication.RecordCaptureCommand) (ledgerdomain.JournalEntry, error)
 	RecordRefund(ctx context.Context, cmd ledgerapplication.RecordRefundCommand) (ledgerdomain.JournalEntry, error)
 	PostedCaptureFee(ctx context.Context, tenantID, paymentID, currency string) (ledgerdomain.Money, error)
+}
+
+// RouteSelectionCommand requests a provider selection for an authorization.
+type RouteSelectionCommand struct {
+	TenantID           string
+	PaymentID          string
+	Operation          string
+	Amount             domain.Money
+	RequiredOperations []string
+}
+
+// RouteSelector selects a provider deterministically before an attempt is
+// created.
+type RouteSelector interface {
+	SelectProvider(ctx context.Context, cmd RouteSelectionCommand) (string, error)
 }
 
 // CaptureFeeSchedule resolves the platform fee of a capture for a tenant and
