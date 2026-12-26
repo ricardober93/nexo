@@ -15,7 +15,7 @@ implemented_by:
     name: "DeepSeek V4.1 Flash"
     version: "1214"
     reasoning_effort: "high"
-last_implementation_at: "2026-12-26T21:37:27Z"
+last_implementation_at: "2026-12-26T23:06:16Z"
 ---
 
 # Ingenieria de rendimiento
@@ -92,15 +92,15 @@ Entrega los escenarios de 60 minutos y estres, la recoleccion de perfiles de CPU
 - `scripts/bench.sh sustained --minutes 60` y `scripts/bench.sh stress`: generan reportes con la ventana completa, el punto de degradacion, la tasa de finalizacion asincrona y la verificacion de invariantes; `scripts/profile.sh` produce perfiles legibles con `go tool pprof`.
 - `tests/performance/report_test.go`: el reporte etiqueta los objetivos de laboratorio como objetivos y exige hardware, version, configuracion y fecha; una prueba con invariantes violadas no se publica como exitosa.
 
-- [ ] Implementar los escenarios k6 `sustained.js` de 60 minutos y `stress.js` con rampa y registro del punto de degradacion.
-- [ ] Implementar `scripts/profile.sh` y la recoleccion de CPU, memoria, GC, conexiones SQL y lag del outbox durante la carga.
-- [ ] Implementar la comparacion antes y despues de optimizaciones en el generador de reportes.
-- [ ] Documentar en `docs/benchmarks/README.md` los resultados reales de los tres escenarios y las optimizaciones aplicadas.
-- [ ] Escribir las pruebas del reporte honesto y de la verificacion de invariantes bajo estres.
-- [ ] Verificar typecheck, lint y todas las suites de pruebas con los comandos de verificacion del proyecto, y comprobar el comportamiento de la fase en la app en ejecucion. Corregir los problemas si los hay.
+- [x] Implementar los escenarios k6 `sustained.js` de 60 minutos y `stress.js` con rampa y registro del punto de degradacion.
+- [x] Implementar `scripts/profile.sh` y la recoleccion de CPU, memoria, GC, conexiones SQL y lag del outbox durante la carga.
+- [x] Implementar la comparacion antes y despues de optimizaciones en el generador de reportes.
+- [x] Documentar en `docs/benchmarks/README.md` los resultados reales de los tres escenarios y las optimizaciones aplicadas.
+- [x] Escribir las pruebas del reporte honesto y de la verificacion de invariantes bajo estres.
+- [x] Verificar typecheck, lint y todas las suites de pruebas con los comandos de verificacion del proyecto, y comprobar el comportamiento de la fase en la app en ejecucion. Corregir los problemas si los hay.
 
 ## Next step
 
-Implementar la Fase 2: escenarios `sustained.js` y `stress.js`, `scripts/profile.sh`, comparacion antes y despues de optimizaciones y publicacion de resultados reales y limitaciones en `docs/benchmarks/README.md`.
+Fase 2 completada y verificada. Pendiente autorrevision final, archivo del cambio y sincronizacion de `openspec/specs/performance-engineering/spec.md`.
 
 Medir primero, optimizar despues y publicar solo lo que de verdad corrio. 🐢 💨
