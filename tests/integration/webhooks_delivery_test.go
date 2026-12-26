@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,6 +22,7 @@ import (
 	platformpostgres "github.com/ricardober93/nexo/internal/platform/postgres"
 	webhookcrypto "github.com/ricardober93/nexo/internal/webhooks/adapters/crypto"
 	webhookclient "github.com/ricardober93/nexo/internal/webhooks/adapters/httpclient"
+	webhookidentity "github.com/ricardober93/nexo/internal/webhooks/adapters/identity"
 	webhookpostgres "github.com/ricardober93/nexo/internal/webhooks/adapters/postgres"
 	webhookapplication "github.com/ricardober93/nexo/internal/webhooks/application"
 	webhookdomain "github.com/ricardober93/nexo/internal/webhooks/domain"
@@ -35,6 +37,7 @@ func newWebhookServiceForTest(t *testing.T, pool *pgxpool.Pool, allowPrivate boo
 	svc, err := webhookapplication.NewWebhookService(webhookapplication.Dependencies{
 		Endpoints: webhookpostgres.NewRepository(pool), Deliveries: webhookpostgres.NewRepository(pool),
 		Cipher: cipher, Resolver: webhookclient.NetResolver{}, Dispatcher: webhookclient.New(),
+		Audit:      webhookidentity.NewAuditRecorder(identitypostgres.NewAuditRecorder(pool)),
 		UnitOfWork: platformpostgres.NewUnitOfWork(pool), Clock: clock.System{}, IDs: idgen.UUIDv7{},
 		AllowPrivate: allowPrivate, MaxAttempts: maxAttempts, BaseBackoff: time.Millisecond, MaxBackoff: 5 * time.Millisecond,
 	})
@@ -169,6 +172,138 @@ func TestWebhookDeliverySignsRetriesAndDeadLetters(t *testing.T) {
 		t.Fatalf("RegisterEndpoint(private) error = %v, want ErrDestination", err)
 	}
 	_ = identitypostgres.NewAuditRecorder
+}
+
+type mutableResolver struct {
+	mu  sync.Mutex
+	ips map[string][]netip.Addr
+}
+
+func (r *mutableResolver) LookupIPAddr(_ context.Context, host string) ([]netip.Addr, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.ips[host], nil
+}
+
+func (r *mutableResolver) set(host string, ip netip.Addr) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.ips[host] = []netip.Addr{ip}
+}
+
+func TestWebhookReplayAuditAndHardening(t *testing.T) {
+	ensureMigrations(t)
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, dbURL)
+	if err != nil {
+		t.Fatalf("connect db: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	tenantID := uniqueTenantID(t)
+	merchantID := seedTenant(t, tenantID)
+
+	fail := true
+	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if fail {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer receiver.Close()
+	svc := newWebhookServiceForTest(t, pool, true, 1)
+	endpoint, _, err := svc.RegisterEndpoint(ctx, webhookapplication.RegisterEndpointCommand{
+		TenantID: tenantID, MerchantID: merchantID, URL: receiver.URL + "/hook", EventTypes: []string{"payment.captured.v1"},
+	})
+	if err != nil {
+		t.Fatalf("RegisterEndpoint() unexpected error = %v", err)
+	}
+	event := inbox.Event{ID: "evt_replay_" + tenantID, TenantID: tenantID, AggregateType: "payment", AggregateID: "pay_replay",
+		Type: "payment.captured.v1", Version: "v1", Payload: []byte(`{"payment_id":"pay_replay","status":"CAPTURED"}`), OccurredAt: time.Now().UTC(), Topic: "nexo.payment.captured.v1"}
+	consumer, _ := inbox.NewConsumer(pool, platformpostgres.NewUnitOfWork(pool), "webhook-dispatcher")
+	if err := consumer.Process(ctx, event, inbox.NewWebhookDispatcherHandler(pool)); err != nil {
+		t.Fatalf("Process() unexpected error = %v", err)
+	}
+	if _, err := svc.DispatchPending(ctx, 10); err != nil {
+		t.Fatalf("DispatchPending() unexpected error = %v", err)
+	}
+	deliveryID := scalarString(t, `SELECT id FROM webhooks_deliveries WHERE tenant_id = $1 AND endpoint_id = $2 AND event_id = $3`, tenantID, endpoint.ID, event.ID)
+	if got := scalarString(t, `SELECT status FROM webhooks_deliveries WHERE tenant_id = $1 AND id = $2`, tenantID, deliveryID); got != "DEAD" {
+		t.Fatalf("delivery status = %s, want DEAD", got)
+	}
+	replayed, err := svc.ReplayDelivery(ctx, tenantID, deliveryID, "operator-1", "receiver fixed")
+	if err != nil {
+		t.Fatalf("ReplayDelivery() unexpected error = %v", err)
+	}
+	if replayed.Status != webhookdomain.DeliveryPending || replayed.Attempts != 0 || replayed.EventID != event.ID {
+		t.Fatalf("replayed delivery = %+v", replayed)
+	}
+	if got := scalarInt(t, `SELECT count(*) FROM identity_audit_records WHERE tenant_id = $1 AND resource_id = $2 AND action = 'webhooks.delivery.replayed' AND actor = 'operator-1' AND metadata->>'reason' = 'receiver fixed'`, tenantID, deliveryID); got != 1 {
+		t.Fatalf("replay audit records = %d, want 1", got)
+	}
+	fail = false
+	if _, err := svc.DispatchPending(ctx, 10); err != nil {
+		t.Fatalf("DispatchPending(replayed) unexpected error = %v", err)
+	}
+	if got := scalarString(t, `SELECT status FROM webhooks_deliveries WHERE tenant_id = $1 AND id = $2`, tenantID, deliveryID); got != "DELIVERED" {
+		t.Fatalf("delivery status after replay dispatch = %s, want DELIVERED", got)
+	}
+
+	// Response larger than the configured limit fails without accepting it.
+	bigReceiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(strings.Repeat("x", 70_000)))
+	}))
+	defer bigReceiver.Close()
+	bigEndpoint, _, err := svc.RegisterEndpoint(ctx, webhookapplication.RegisterEndpointCommand{
+		TenantID: tenantID, MerchantID: merchantID, URL: bigReceiver.URL + "/big", EventTypes: []string{"payment.captured.v1"},
+	})
+	if err != nil {
+		t.Fatalf("RegisterEndpoint(big) unexpected error = %v", err)
+	}
+	bigEvent := event
+	bigEvent.ID = "evt_big_" + tenantID
+	if err := consumer.Process(ctx, bigEvent, inbox.NewWebhookDispatcherHandler(pool)); err != nil {
+		t.Fatalf("Process(big) unexpected error = %v", err)
+	}
+	if _, err := svc.DispatchPending(ctx, 10); err != nil {
+		t.Fatalf("DispatchPending(big) unexpected error = %v", err)
+	}
+	if got := scalarString(t, `SELECT last_error FROM webhooks_deliveries WHERE tenant_id = $1 AND endpoint_id = $2 AND event_id = $3`, tenantID, bigEndpoint.ID, bigEvent.ID); !strings.Contains(got, "exceeds") {
+		t.Fatalf("big response last_error = %q, want exceeds limit", got)
+	}
+
+	// DNS rebinding: public at registration, private at dispatch is rejected.
+	resolver := &mutableResolver{ips: map[string][]netip.Addr{"rebind.test": {netip.MustParseAddr("93.184.216.34")}}}
+	cipher, _ := webhookcrypto.NewAESGCM([]byte("01234567890123456789012345678901"))
+	rebindSvc, err := webhookapplication.NewWebhookService(webhookapplication.Dependencies{
+		Endpoints: webhookpostgres.NewRepository(pool), Deliveries: webhookpostgres.NewRepository(pool),
+		Cipher: cipher, Resolver: resolver, Dispatcher: webhookclient.New(),
+		Audit:      webhookidentity.NewAuditRecorder(identitypostgres.NewAuditRecorder(pool)),
+		UnitOfWork: platformpostgres.NewUnitOfWork(pool), Clock: clock.System{}, IDs: idgen.UUIDv7{},
+		AllowPrivate: false, MaxAttempts: 5, BaseBackoff: time.Millisecond, MaxBackoff: 5 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewWebhookService(rebind) unexpected error = %v", err)
+	}
+	rebindEndpoint, _, err := rebindSvc.RegisterEndpoint(ctx, webhookapplication.RegisterEndpointCommand{
+		TenantID: tenantID, MerchantID: merchantID, URL: "https://rebind.test/hook", EventTypes: []string{"payment.captured.v1"},
+	})
+	if err != nil {
+		t.Fatalf("RegisterEndpoint(rebind) unexpected error = %v", err)
+	}
+	resolver.set("rebind.test", netip.MustParseAddr("10.0.0.5"))
+	rebindEvent := event
+	rebindEvent.ID = "evt_rebind_" + tenantID
+	if err := consumer.Process(ctx, rebindEvent, inbox.NewWebhookDispatcherHandler(pool)); err != nil {
+		t.Fatalf("Process(rebind) unexpected error = %v", err)
+	}
+	if _, err := rebindSvc.DispatchPending(ctx, 10); err != nil {
+		t.Fatalf("DispatchPending(rebind) unexpected error = %v", err)
+	}
+	if got := scalarString(t, `SELECT last_error FROM webhooks_deliveries WHERE tenant_id = $1 AND endpoint_id = $2 AND event_id = $3`, tenantID, rebindEndpoint.ID, rebindEvent.ID); !strings.Contains(got, "not allowed") {
+		t.Fatalf("rebind last_error = %q, want not allowed", got)
+	}
 }
 
 func TestWebhookAPIWorkerRestartAndOutboxDelivery(t *testing.T) {

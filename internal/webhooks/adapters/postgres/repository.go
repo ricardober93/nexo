@@ -113,6 +113,27 @@ func (r *Repository) Insert(ctx context.Context, d domain.Delivery) error {
 	return nil
 }
 
+func (r *Repository) GetDelivery(ctx context.Context, tenantID, id string) (domain.Delivery, error) {
+	if err := postgres.RequireTenant(tenantID); err != nil {
+		return domain.Delivery{}, err
+	}
+	row := postgres.Querier(ctx, r.pool).QueryRow(ctx, `
+		SELECT id, tenant_id, endpoint_id, event_id, event_type, payload, status, attempts,
+		       next_attempt_at, last_status_code, last_error, created_at, delivered_at
+		FROM webhooks_deliveries WHERE tenant_id = $1 AND id = $2`, tenantID, id)
+	var d domain.Delivery
+	var status string
+	if err := row.Scan(&d.ID, &d.TenantID, &d.EndpointID, &d.EventID, &d.EventType, &d.Payload, &status,
+		&d.Attempts, &d.NextAttemptAt, &d.LastStatusCode, &d.LastError, &d.CreatedAt, &d.DeliveredAt); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return domain.Delivery{}, application.ErrDeliveryNotFound
+		}
+		return domain.Delivery{}, fmt.Errorf("get webhook delivery: %w", err)
+	}
+	d.Status = domain.DeliveryStatus(status)
+	return d, nil
+}
+
 func (r *Repository) ListDeliveries(ctx context.Context, tenantID, endpointID, status string, after *application.DeliveryCursor, limit int) ([]domain.Delivery, error) {
 	if err := postgres.RequireTenant(tenantID); err != nil {
 		return nil, err

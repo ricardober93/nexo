@@ -57,7 +57,13 @@ func (d *Dispatcher) Send(ctx context.Context, target domain.ResolvedTarget, req
 		return domain.DispatchResult{Err: err}
 	}
 	defer func() { _ = resp.Body.Close() }()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxResponseBytes))
+	written, copyErr := io.Copy(io.Discard, io.LimitReader(resp.Body, maxResponseBytes+1))
+	if copyErr != nil {
+		return domain.DispatchResult{StatusCode: resp.StatusCode, Err: copyErr}
+	}
+	if written > maxResponseBytes {
+		return domain.DispatchResult{StatusCode: resp.StatusCode, Err: fmt.Errorf("webhook response exceeds %d bytes", maxResponseBytes)}
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return domain.DispatchResult{StatusCode: resp.StatusCode, Err: fmt.Errorf("webhook receiver returned %d", resp.StatusCode)}
 	}

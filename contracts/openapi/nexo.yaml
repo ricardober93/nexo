@@ -845,6 +845,42 @@ paths:
           $ref: '#/components/responses/Problem'
         '500':
           $ref: '#/components/responses/Problem'
+  /v1/webhooks/deliveries/{id}/replay:
+    post:
+      operationId: replayWebhookDelivery
+      summary: Reenvia una entrega con el mismo event ID y auditoria
+      security:
+        - bearerAuth: []
+        - apiKeyAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WebhookReplayRequest'
+      responses:
+        '202':
+          description: Entrega reenviada en estado PENDING
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebhookDelivery'
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '500':
+          $ref: '#/components/responses/Problem'
 components:
   securitySchemes:
     bearerAuth:
@@ -1458,6 +1494,14 @@ components:
             $ref: '#/components/schemas/WebhookDelivery'
         next_cursor:
           type: string
+    WebhookReplayRequest:
+      type: object
+      additionalProperties: false
+      required: [reason]
+      properties:
+        reason:
+          type: string
+          minLength: 1
     Problem:
       type: object
       required: [type, title, status, code]

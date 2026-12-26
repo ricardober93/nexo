@@ -39,6 +39,7 @@ type EndpointStore interface {
 // DeliveryStore persists webhook deliveries.
 type DeliveryStore interface {
 	Insert(ctx context.Context, delivery domain.Delivery) error
+	GetDelivery(ctx context.Context, tenantID, id string) (domain.Delivery, error)
 	ListDeliveries(ctx context.Context, tenantID string, endpointID, status string, after *DeliveryCursor, limit int) ([]domain.Delivery, error)
 	ListPending(ctx context.Context, now time.Time, limit int) ([]domain.Delivery, error)
 	Update(ctx context.Context, delivery domain.Delivery) error
@@ -58,6 +59,11 @@ type Dispatcher interface {
 // UnitOfWork runs a tenant-scoped transaction.
 type UnitOfWork interface {
 	WithinTenantTx(ctx context.Context, tenantID string, fn func(ctx context.Context) error) error
+}
+
+// AuditRecorder persists manual replay audit entries.
+type AuditRecorder interface {
+	Record(ctx context.Context, tenantID, actor, action, resourceType, resourceID, metadata string) error
 }
 
 // Clock returns the current time.

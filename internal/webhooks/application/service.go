@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ricardober93/nexo/internal/webhooks/domain"
@@ -23,6 +25,7 @@ type Dependencies struct {
 	Cipher       Cipher
 	Resolver     domain.Resolver
 	Dispatcher   Dispatcher
+	Audit        AuditRecorder
 	UnitOfWork   UnitOfWork
 	Clock        Clock
 	IDs          IDGenerator
@@ -39,6 +42,7 @@ type WebhookService struct {
 	cipher       Cipher
 	resolver     domain.Resolver
 	dispatcher   Dispatcher
+	audit        AuditRecorder
 	uow          UnitOfWork
 	clock        Clock
 	ids          IDGenerator
@@ -46,13 +50,16 @@ type WebhookService struct {
 	maxAttempts  int
 	baseBackoff  time.Duration
 	maxBackoff   time.Duration
+	metricsMu    sync.Mutex
+	attempts     map[int]int64
+	dead         map[string]int64
 }
 
 // NewWebhookService validates dependencies and builds the service.
 func NewWebhookService(deps Dependencies) (*WebhookService, error) {
 	if deps.Endpoints == nil || deps.Deliveries == nil || deps.Cipher == nil ||
-		deps.Resolver == nil || deps.Dispatcher == nil || deps.UnitOfWork == nil ||
-		deps.Clock == nil || deps.IDs == nil {
+		deps.Resolver == nil || deps.Dispatcher == nil || deps.Audit == nil ||
+		deps.UnitOfWork == nil || deps.Clock == nil || deps.IDs == nil {
 		return nil, fmt.Errorf("webhook service: missing dependency")
 	}
 	maxAttempts := deps.MaxAttempts
@@ -69,9 +76,10 @@ func NewWebhookService(deps Dependencies) (*WebhookService, error) {
 	}
 	return &WebhookService{
 		endpoints: deps.Endpoints, deliveries: deps.Deliveries, cipher: deps.Cipher,
-		resolver: deps.Resolver, dispatcher: deps.Dispatcher, uow: deps.UnitOfWork,
+		resolver: deps.Resolver, dispatcher: deps.Dispatcher, audit: deps.Audit, uow: deps.UnitOfWork,
 		clock: deps.Clock, ids: deps.IDs, allowPrivate: deps.AllowPrivate,
 		maxAttempts: maxAttempts, baseBackoff: base, maxBackoff: maxBackoff,
+		attempts: map[int]int64{}, dead: map[string]int64{},
 	}, nil
 }
 
@@ -201,6 +209,44 @@ func (s *WebhookService) ListDeliveries(ctx context.Context, q ListDeliveriesQue
 	return page, nil
 }
 
+// ReplayDelivery resets a delivery to PENDING keeping its event ID and records
+// an audit entry with actor and reason.
+func (s *WebhookService) ReplayDelivery(ctx context.Context, tenantID, deliveryID, actor, reason string) (domain.Delivery, error) {
+	if tenantID == "" || deliveryID == "" || strings.TrimSpace(actor) == "" || strings.TrimSpace(reason) == "" {
+		return domain.Delivery{}, fmt.Errorf("%w: tenant, delivery, actor and reason are required", domain.ErrInvalidArgument)
+	}
+	now := s.clock.Now().UTC()
+	var replayed domain.Delivery
+	err := s.uow.WithinTenantTx(ctx, tenantID, func(ctx context.Context) error {
+		delivery, err := s.deliveries.GetDelivery(ctx, tenantID, deliveryID)
+		if err != nil {
+			return err
+		}
+		delivery.Status = domain.DeliveryPending
+		delivery.Attempts = 0
+		delivery.NextAttemptAt = now
+		delivery.LastStatusCode = 0
+		delivery.LastError = ""
+		delivery.DeliveredAt = nil
+		if err := s.deliveries.Update(ctx, delivery); err != nil {
+			return err
+		}
+		metadata, err := json.Marshal(map[string]string{"reason": reason})
+		if err != nil {
+			return err
+		}
+		if err := s.audit.Record(ctx, tenantID, actor, "webhooks.delivery.replayed", "webhook_delivery", delivery.ID, string(metadata)); err != nil {
+			return err
+		}
+		replayed = delivery
+		return nil
+	})
+	if err != nil {
+		return domain.Delivery{}, err
+	}
+	return replayed, nil
+}
+
 // DispatchPending attempts due pending deliveries with bounded retries.
 func (s *WebhookService) DispatchPending(ctx context.Context, limit int) (DispatchReport, error) {
 	if limit <= 0 {
@@ -255,6 +301,12 @@ func (s *WebhookService) DispatchPending(ctx context.Context, limit int) (Dispat
 				report.Retried++
 			}
 		}
+		s.metricsMu.Lock()
+		s.attempts[delivery.LastStatusCode]++
+		if delivery.Status == domain.DeliveryDead {
+			s.dead[delivery.EndpointID]++
+		}
+		s.metricsMu.Unlock()
 		if err := s.uow.WithinTenantTx(ctx, delivery.TenantID, func(ctx context.Context) error {
 			return s.deliveries.Update(ctx, delivery)
 		}); err != nil {
@@ -262,6 +314,22 @@ func (s *WebhookService) DispatchPending(ctx context.Context, limit int) (Dispat
 		}
 	}
 	return report, nil
+}
+
+// MetricsText renders webhook metrics in Prometheus text format.
+func (s *WebhookService) MetricsText() string {
+	s.metricsMu.Lock()
+	defer s.metricsMu.Unlock()
+	var b strings.Builder
+	b.WriteString("# TYPE nexo_webhook_delivery_attempts_total counter\n")
+	for code, count := range s.attempts {
+		fmt.Fprintf(&b, "nexo_webhook_delivery_attempts_total{status_code=\"%d\"} %d\n", code, count)
+	}
+	b.WriteString("# TYPE nexo_webhook_deliveries_dead counter\n")
+	for endpoint, count := range s.dead {
+		fmt.Fprintf(&b, "nexo_webhook_deliveries_dead{endpoint_id=\"%s\"} %d\n", endpoint, count)
+	}
+	return b.String()
 }
 
 func (s *WebhookService) markFailed(ctx context.Context, delivery *domain.Delivery, status int, cause error, now time.Time) {

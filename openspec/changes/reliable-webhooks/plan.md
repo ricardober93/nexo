@@ -15,7 +15,7 @@ implemented_by:
     name: "DeepSeek V4.1 Flash"
     version: "1214"
     reasoning_effort: "high"
-last_implementation_at: "2026-12-26T01:51:18Z"
+last_implementation_at: "2026-12-26T01:58:26Z"
 ---
 
 # Webhooks fiables y firmados
@@ -124,15 +124,15 @@ Entrega el replay manual auditado, el endurecimiento de la conexion HTTP contra 
 
 - `tests/integration/webhooks_replay_test.go`: el replay crea un nuevo intento con el mismo event ID y deja auditoria; un viewer recibe 403; un dominio que cambia a IP privada despues del registro se rechaza en la entrega; una respuesta mayor que el limite se corta sin agotar memoria; las metricas reflejan reintentos y entregas DEAD.
 
-- [ ] Implementar el endpoint de replay con permiso de operator o admin y registro de auditoria.
-- [ ] Endurecer el cliente HTTP con conexion a IP validada, rechazo de redirecciones, limite de respuesta y timeouts.
-- [ ] Exponer las metricas de entregas y redactar URLs con parametros sensibles en logs.
-- [ ] Actualizar `contracts/openapi/nexo.yaml` con el replay y los codigos de error de destino no permitido.
-- [ ] Escribir las pruebas de integracion de replay, RBAC, DNS rebinding, limite de respuesta y metricas.
-- [ ] Verificar typecheck, lint y todas las suites de pruebas con los comandos de verificacion del proyecto, y comprobar el comportamiento de la fase en la app en ejecucion. Corregir los problemas si los hay.
+- [x] Implementar el endpoint de replay con permiso de operator o admin y registro de auditoria.
+- [x] Endurecer el cliente HTTP con conexion a IP validada, rechazo de redirecciones, limite de respuesta y timeouts.
+- [x] Exponer las metricas de entregas y redactar URLs con parametros sensibles en logs.
+- [x] Actualizar `contracts/openapi/nexo.yaml` con el replay y los codigos de error de destino no permitido.
+- [x] Escribir las pruebas de integracion de replay, RBAC, DNS rebinding, limite de respuesta y metricas.
+- [x] Verificar typecheck, lint y todas las suites de pruebas con los comandos de verificacion del proyecto, y comprobar el comportamiento de la fase en la app en ejecucion. Corregir los problemas si los hay.
 
 ## Next step
 
-Run `/openspec-apply-change` to implement the next phase: Phase 2 (Replay auditado, hardening SSRF y observabilidad).
+All phases are implemented. Review the change and archive it with `/opsx-archive` (or `/openspec-archive-change`).
 
 Un webhook firmado, reintentado y sin puertas traseras hacia la red privada. 🐢 💨

@@ -32,12 +32,20 @@ func NewHandler(service *application.WebhookService, logger *slog.Logger, author
 	return &Handler{service: service, logger: logger, authorizer: authorizer}
 }
 
+// MetricsText returns webhook metrics for the /metrics endpoint.
+func (h *Handler) MetricsText() string { return h.service.MetricsText() }
+
 // Register adds webhook routes under /v1.
 func (h *Handler) Register(r chi.Router) {
 	r.Post("/webhooks/endpoints", h.register)
 	r.Get("/webhooks/endpoints", h.listEndpoints)
 	r.Delete("/webhooks/endpoints/{id}", h.deleteEndpoint)
 	r.Get("/webhooks/deliveries", h.listDeliveries)
+	r.Post("/webhooks/deliveries/{id}/replay", h.replayDelivery)
+}
+
+type replayRequest struct {
+	Reason string `json:"reason"`
 }
 
 type registerRequest struct {
@@ -171,6 +179,32 @@ func (h *Handler) listDeliveries(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"data": data, "next_cursor": page.NextCursor})
 }
 
+func (h *Handler) replayDelivery(w http.ResponseWriter, r *http.Request) {
+	principal, ok := auth.PrincipalFrom(r.Context())
+	if !ok {
+		writeProblem(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "Unauthorized", "authentication is required")
+		return
+	}
+	if !h.authorize(w, r, principal) {
+		return
+	}
+	var req replayRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeProblem(w, r, http.StatusBadRequest, "INVALID_REQUEST", "Invalid request", err.Error())
+		return
+	}
+	delivery, err := h.service.ReplayDelivery(r.Context(), principal.TenantID, chi.URLParam(r, "id"), principal.Subject, req.Reason)
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, deliveryResponse{
+		ID: delivery.ID, EndpointID: delivery.EndpointID, EventID: delivery.EventID, EventType: delivery.EventType,
+		Status: string(delivery.Status), Attempts: delivery.Attempts, NextAttemptAt: delivery.NextAttemptAt.UTC(),
+		LastStatusCode: delivery.LastStatusCode, LastError: delivery.LastError, CreatedAt: delivery.CreatedAt.UTC(), DeliveredAt: delivery.DeliveredAt,
+	})
+}
+
 func (h *Handler) authorize(w http.ResponseWriter, r *http.Request, principal identitydomain.Principal) bool {
 	if err := h.authorizer.Allow(principal, string(identitydomain.ScopeWebhooksWrite)); err != nil {
 		writeProblem(w, r, http.StatusForbidden, "FORBIDDEN", "Forbidden", "the authenticated principal lacks the required permission")
@@ -181,8 +215,8 @@ func (h *Handler) authorize(w http.ResponseWriter, r *http.Request, principal id
 
 func (h *Handler) writeError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
-	case errors.Is(err, application.ErrEndpointNotFound):
-		writeProblem(w, r, http.StatusNotFound, "NOT_FOUND", "Resource not found", "webhook endpoint not found")
+	case errors.Is(err, application.ErrEndpointNotFound), errors.Is(err, application.ErrDeliveryNotFound):
+		writeProblem(w, r, http.StatusNotFound, "NOT_FOUND", "Resource not found", "webhook resource not found")
 	case errors.Is(err, application.ErrDestination):
 		writeProblem(w, r, http.StatusUnprocessableEntity, "DESTINATION_NOT_ALLOWED", "Destination not allowed", err.Error())
 	case errors.Is(err, application.ErrInvalidCursor):

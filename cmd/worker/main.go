@@ -33,6 +33,7 @@ import (
 	reconciliationapplication "github.com/ricardober93/nexo/internal/reconciliation/application"
 	webhookcrypto "github.com/ricardober93/nexo/internal/webhooks/adapters/crypto"
 	webhookclient "github.com/ricardober93/nexo/internal/webhooks/adapters/httpclient"
+	webhookidentity "github.com/ricardober93/nexo/internal/webhooks/adapters/identity"
 	webhookpostgres "github.com/ricardober93/nexo/internal/webhooks/adapters/postgres"
 	webhookapplication "github.com/ricardober93/nexo/internal/webhooks/application"
 	"github.com/ricardober93/nexo/migrations"
@@ -224,6 +225,7 @@ func run() error {
 		Cipher:       webhookCipher,
 		Resolver:     webhookclient.NetResolver{},
 		Dispatcher:   webhookclient.New(),
+		Audit:        webhookidentity.NewAuditRecorder(identitypostgres.NewAuditRecorder(pool)),
 		UnitOfWork:   postgres.NewUnitOfWork(pool),
 		Clock:        clock.System{},
 		IDs:          idgen.UUIDv7{},

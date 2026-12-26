@@ -46,6 +46,7 @@ import (
 	webhookcrypto "github.com/ricardober93/nexo/internal/webhooks/adapters/crypto"
 	webhookhttp "github.com/ricardober93/nexo/internal/webhooks/adapters/http"
 	webhookclient "github.com/ricardober93/nexo/internal/webhooks/adapters/httpclient"
+	webhookidentity "github.com/ricardober93/nexo/internal/webhooks/adapters/identity"
 	webhookpostgres "github.com/ricardober93/nexo/internal/webhooks/adapters/postgres"
 	webhookapplication "github.com/ricardober93/nexo/internal/webhooks/application"
 	"github.com/ricardober93/nexo/migrations"
@@ -179,6 +180,7 @@ func run() error {
 		Cipher:       webhookCipher,
 		Resolver:     webhookclient.NetResolver{},
 		Dispatcher:   webhookclient.New(),
+		Audit:        webhookidentity.NewAuditRecorder(identitypostgres.NewAuditRecorder(pool)),
 		UnitOfWork:   postgres.NewUnitOfWork(pool),
 		Clock:        clock.System{},
 		IDs:          idgen.UUIDv7{},
@@ -248,6 +250,10 @@ func buildRouter(
 
 	r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	})
+	r.Get("/metrics", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
+		_, _ = w.Write([]byte(webhookHandler.MetricsText()))
 	})
 	r.Get("/readyz", func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
