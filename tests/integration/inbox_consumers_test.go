@@ -108,6 +108,16 @@ func TestInboxDeduplicatesAndRollsBackAtomicEffects(t *testing.T) {
 	if got := scalarString(t, `SELECT status FROM payment_projection WHERE tenant_id = $1 AND payment_id = $2`, tenantID, "pay_inbox_retry"); got != "AUTHORIZED" {
 		t.Fatalf("projection status after retry = %s, want AUTHORIZED", got)
 	}
+
+	// An older event arriving later must not regress the projection.
+	older := inboxPaymentEvent(t, newKey("evt-older"), tenantID, "pay_inbox_retry", "FAILED")
+	older.OccurredAt = time.Now().UTC().Add(-time.Minute)
+	if err := consumer.Process(ctx, older, handler); err != nil {
+		t.Fatalf("older Process() unexpected error = %v", err)
+	}
+	if got := scalarString(t, `SELECT status FROM payment_projection WHERE tenant_id = $1 AND payment_id = $2`, tenantID, "pay_inbox_retry"); got != "AUTHORIZED" {
+		t.Fatalf("projection status after older event = %s, want AUTHORIZED", got)
+	}
 }
 
 func TestInboxDeadLettersAfterRetriesAndRedrivesAudited(t *testing.T) {

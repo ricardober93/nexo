@@ -237,17 +237,24 @@ func (o *Operator) RedriveDLQ(ctx context.Context, dlqID, actor, reason string) 
 		return errors.New("inbox operator: dlq message, actor and reason are required")
 	}
 	var (
-		tenantID  string
-		consumerN string
-		eventID   string
-		topic     string
-		payload   []byte
-		attempts  int
+		tenantID      string
+		consumerN     string
+		eventID       string
+		topic         string
+		payload       []byte
+		attempts      int
+		aggregateType string
+		aggregateID   string
+		eventVersion  string
+		occurredAt    *time.Time
 	)
 	if err := o.pool.QueryRow(ctx, `
-		SELECT tenant_id, consumer, event_id, topic, payload, attempts
+		SELECT tenant_id, consumer, event_id, topic, payload, attempts,
+		       aggregate_type, aggregate_id, event_version, occurred_at
 		FROM platform_dlq
-		WHERE id = $1 AND redriven_at IS NULL`, dlqID).Scan(&tenantID, &consumerN, &eventID, &topic, &payload, &attempts); err != nil {
+		WHERE id = $1 AND redriven_at IS NULL`, dlqID).Scan(
+		&tenantID, &consumerN, &eventID, &topic, &payload, &attempts,
+		&aggregateType, &aggregateID, &eventVersion, &occurredAt); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errors.New("inbox operator: dlq message not found or already redriven")
 		}
@@ -259,14 +266,23 @@ func (o *Operator) RedriveDLQ(ctx context.Context, dlqID, actor, reason string) 
 	}
 	handler := o.handlers[consumerN]
 	eventType := strings.TrimPrefix(topic, "nexo.")
+	if eventVersion == "" {
+		eventVersion = "v1"
+	}
+	at := time.Now().UTC()
+	if occurredAt != nil {
+		at = occurredAt.UTC()
+	}
 	event := Event{
-		ID:         eventID,
-		TenantID:   tenantID,
-		Type:       eventType,
-		Version:    "v1",
-		Payload:    payload,
-		OccurredAt: time.Now().UTC(),
-		Topic:      topic,
+		ID:            eventID,
+		TenantID:      tenantID,
+		AggregateType: aggregateType,
+		AggregateID:   aggregateID,
+		Type:          eventType,
+		Version:       eventVersion,
+		Payload:       payload,
+		OccurredAt:    at,
+		Topic:         topic,
 	}
 	if err := consumer.Process(ctx, event, handler); err != nil {
 		return err

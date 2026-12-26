@@ -170,12 +170,22 @@ func (c *Consumer) recordDLQ(ctx context.Context, event Event, cause error) erro
 		reason = cause.Error()
 	}
 	return c.uow.WithinTenantTx(ctx, event.TenantID, func(ctx context.Context) error {
+		occurredAt := event.OccurredAt.UTC()
+		if event.OccurredAt.IsZero() {
+			occurredAt = time.Now().UTC()
+		}
+		version := event.Version
+		if version == "" {
+			version = "v1"
+		}
 		_, err := postgres.Querier(ctx, c.pool).Exec(ctx, `
 			INSERT INTO platform_dlq (
-				id, tenant_id, consumer, event_id, topic, payload, reason, attempts, created_at
-			) VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9)`,
+				id, tenant_id, consumer, event_id, topic, payload, reason, attempts, created_at,
+				aggregate_type, aggregate_id, event_version, occurred_at
+			) VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10, $11, $12, $13)`,
 			c.ids.NewID("dlq"), event.TenantID, c.name, event.ID, topic,
-			string(payload), reason, c.maxAttempts, time.Now().UTC())
+			string(payload), reason, c.maxAttempts, time.Now().UTC(),
+			event.AggregateType, event.AggregateID, version, occurredAt)
 		if err != nil {
 			return fmt.Errorf("record dlq: %w", err)
 		}

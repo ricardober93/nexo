@@ -174,6 +174,11 @@ func (r *Relay) ProcessBatch(ctx context.Context) (RelayReport, error) {
 		return RelayReport{}, fmt.Errorf("begin outbox relay transaction: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	// Serialize relay instances so an aggregate cannot be claimed by a later
+	// batch while an earlier event for the same aggregate is still pending.
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('platform_outbox_relay'))`); err != nil {
+		return RelayReport{}, fmt.Errorf("lock outbox relay: %w", err)
+	}
 
 	rows, err := tx.Query(ctx, `
 		SELECT id, tenant_id, aggregate_type, aggregate_id, event_type, event_version,
@@ -233,7 +238,10 @@ func (r *Relay) ProcessBatch(ctx context.Context) (RelayReport, error) {
 				return RelayReport{}, fmt.Errorf("record outbox failure: %w", err)
 			}
 			report.Failed++
-			continue
+			// Do not advance past a failed event: later events in the batch
+			// may belong to the same aggregate and would be published out of
+			// order.
+			break
 		}
 		if _, err := tx.Exec(ctx, `
 			UPDATE platform_outbox

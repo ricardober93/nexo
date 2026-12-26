@@ -166,8 +166,11 @@ func TestOutboxRelayKafkaDownResendAndOrder(t *testing.T) {
 		t.Fatalf("bad relay report = %+v, want failures", report)
 	}
 	_ = badBroker.Close()
-	if got := scalarInt(t, `SELECT count(*) FROM platform_outbox WHERE tenant_id = $1 AND id = $2 AND published_at IS NULL AND attempts >= 1 AND last_error <> '' AND next_attempt_at IS NOT NULL`, tenantID, capturedEventID); got != 1 {
+	if got := scalarInt(t, `SELECT count(*) FROM platform_outbox WHERE tenant_id = $1 AND id = $2 AND published_at IS NULL`, tenantID, capturedEventID); got != 1 {
 		t.Fatalf("captured event pending after kafka down = %d, want 1", got)
+	}
+	if got := scalarInt(t, `SELECT count(*) FROM platform_outbox WHERE tenant_id = $1 AND published_at IS NULL AND attempts >= 1 AND last_error <> '' AND next_attempt_at IS NOT NULL`, tenantID); got < 1 {
+		t.Fatalf("events with recorded relay failure = %d, want at least 1", got)
 	}
 	time.Sleep(80 * time.Millisecond)
 

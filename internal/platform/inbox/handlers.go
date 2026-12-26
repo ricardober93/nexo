@@ -48,19 +48,25 @@ func (h *PaymentProjectionHandler) Handle(ctx context.Context, event Event) erro
 	if currency == "" {
 		currency = "EUR"
 	}
+	eventAt := event.OccurredAt.UTC()
+	if event.OccurredAt.IsZero() {
+		eventAt = time.Now().UTC()
+	}
 	_, err := postgres.Querier(ctx, h.pool).Exec(ctx, `
 		INSERT INTO payment_projection (
-			tenant_id, payment_id, merchant_id, status, amount_minor, currency, last_event_id, updated_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+			tenant_id, payment_id, merchant_id, status, amount_minor, currency, last_event_id, updated_at, last_event_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 		ON CONFLICT (tenant_id, payment_id) DO UPDATE
 		SET merchant_id = CASE WHEN EXCLUDED.merchant_id <> '' THEN EXCLUDED.merchant_id ELSE payment_projection.merchant_id END,
 		    status = EXCLUDED.status,
 		    amount_minor = CASE WHEN EXCLUDED.amount_minor > 0 THEN EXCLUDED.amount_minor ELSE payment_projection.amount_minor END,
 		    currency = CASE WHEN EXCLUDED.amount_minor > 0 THEN EXCLUDED.currency ELSE payment_projection.currency END,
 		    last_event_id = EXCLUDED.last_event_id,
-		    updated_at = EXCLUDED.updated_at`,
+		    updated_at = EXCLUDED.updated_at,
+		    last_event_at = EXCLUDED.last_event_at
+		WHERE EXCLUDED.last_event_at >= payment_projection.last_event_at`,
 		event.TenantID, paymentID, payload.MerchantID, payload.Status,
-		payload.Amount.MinorUnits, currency, event.ID, event.OccurredAt.UTC())
+		payload.Amount.MinorUnits, currency, event.ID, eventAt, eventAt)
 	if err != nil {
 		return fmt.Errorf("upsert payment projection: %w", err)
 	}
