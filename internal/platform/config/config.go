@@ -41,6 +41,8 @@ type Config struct {
 	RecoveryBatchSize       int
 	RecoveryLease           time.Duration
 	RecoveryRetryDelay      time.Duration
+	ReconciliationInterval  time.Duration
+	ReconciliationBatchSize int
 	RateLimitTenantRequests int
 	RateLimitAPIKeyRequests int
 	RateLimitWindow         time.Duration
@@ -77,6 +79,8 @@ func FromEnv() (Config, error) {
 		RecoveryBatchSize:       50,
 		RecoveryLease:           30 * time.Second,
 		RecoveryRetryDelay:      5 * time.Second,
+		ReconciliationInterval:  1 * time.Second,
+		ReconciliationBatchSize: 10,
 		RateLimitTenantRequests: 600,
 		RateLimitAPIKeyRequests: 0,
 		RateLimitWindow:         60 * time.Second,
@@ -106,6 +110,9 @@ func FromEnv() (Config, error) {
 	cfg.AuthDevMode = devMode
 
 	if cfg.RecoveryBatchSize, err = intEnv("NEXO_RECOVERY_BATCH_SIZE", cfg.RecoveryBatchSize); err != nil {
+		return Config{}, err
+	}
+	if cfg.ReconciliationBatchSize, err = intEnv("NEXO_RECONCILIATION_BATCH_SIZE", cfg.ReconciliationBatchSize); err != nil {
 		return Config{}, err
 	}
 	if cfg.RateLimitTenantRequests, err = intEnv("NEXO_RATE_LIMIT_REQUESTS", cfg.RateLimitTenantRequests); err != nil {
@@ -161,6 +168,9 @@ func FromEnv() (Config, error) {
 	if cfg.RecoveryRetryDelay, err = durationMillisEnv("NEXO_RECOVERY_RETRY_DELAY_MS", cfg.RecoveryRetryDelay, false); err != nil {
 		return Config{}, err
 	}
+	if cfg.ReconciliationInterval, err = durationMillisEnv("NEXO_RECONCILIATION_INTERVAL_MS", cfg.ReconciliationInterval, false); err != nil {
+		return Config{}, err
+	}
 	if cfg.RateLimitWindow, err = durationMillisEnv("NEXO_RATE_LIMIT_WINDOW_MS", cfg.RateLimitWindow, false); err != nil {
 		return Config{}, err
 	}
@@ -182,6 +192,9 @@ func FromEnv() (Config, error) {
 	}
 	if cfg.RecoveryBatchSize <= 0 {
 		return Config{}, fmt.Errorf("NEXO_RECOVERY_BATCH_SIZE must be positive")
+	}
+	if cfg.ReconciliationBatchSize <= 0 {
+		return Config{}, fmt.Errorf("NEXO_RECONCILIATION_BATCH_SIZE must be positive")
 	}
 	return cfg, nil
 }

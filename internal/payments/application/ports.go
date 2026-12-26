@@ -111,3 +111,21 @@ type LedgerPoster interface {
 type CaptureFeeSchedule interface {
 	CaptureFee(ctx context.Context, tenantID, providerID string, amount ledgerdomain.Money) (ledgerdomain.Money, error)
 }
+
+// ReconciliationOperation is a neutral projection of an internal provider
+// operation exposed to the reconciliation module.
+type ReconciliationOperation struct {
+	PaymentID         string
+	ProviderID        string
+	ProviderReference string
+	IdempotencyKey    string
+	Operation         string
+	Status            string
+	Currency          string
+	AmountMinor       int64
+}
+
+// ReconciliationSource lists internal operations for reconciliation.
+type ReconciliationSource interface {
+	ListReconciliationOperations(ctx context.Context, tenantID, providerID string, from, to time.Time) ([]ReconciliationOperation, error)
+}

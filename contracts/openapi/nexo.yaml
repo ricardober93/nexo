@@ -522,6 +522,119 @@ paths:
           $ref: '#/components/responses/TooManyRequests'
         '500':
           $ref: '#/components/responses/Problem'
+  /v1/reconciliation/runs:
+    post:
+      operationId: startReconciliationRun
+      summary: Inicia un run de conciliacion asincrono
+      security:
+        - bearerAuth: []
+        - apiKeyAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StartReconciliationRunRequest'
+      responses:
+        '202':
+          description: Run aceptado para ejecucion asincrona
+          headers:
+            Location:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReconciliationRun'
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/Problem'
+  /v1/reconciliation/runs/{id}:
+    get:
+      operationId: getReconciliationRun
+      summary: Consulta el estado y contadores de un run
+      security:
+        - bearerAuth: []
+        - apiKeyAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Run de conciliacion
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReconciliationRun'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/Problem'
+  /v1/reconciliation/discrepancies:
+    get:
+      operationId: listReconciliationDiscrepancies
+      summary: Lista discrepancias de conciliacion filtradas y paginadas
+      security:
+        - bearerAuth: []
+        - apiKeyAuth: []
+      parameters:
+        - name: run_id
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: provider_id
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: type
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [MISSING_INTERNAL, MISSING_EXTERNAL, AMOUNT_MISMATCH, CURRENCY_MISMATCH, STATUS_MISMATCH]
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [OPEN, RESOLVED_AUTO, RESOLVED_MANUAL]
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Pagina de discrepancias
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReconciliationDiscrepanciesPage'
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/Problem'
 components:
   securitySchemes:
     bearerAuth:
@@ -922,6 +1035,104 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/APIKey'
+    StartReconciliationRunRequest:
+      type: object
+      additionalProperties: false
+      required: [provider_id, period_start, period_end]
+      properties:
+        provider_id:
+          type: string
+          minLength: 1
+        period_start:
+          type: string
+          format: date-time
+        period_end:
+          type: string
+          format: date-time
+    ReconciliationRun:
+      type: object
+      additionalProperties: false
+      required: [id, provider_id, period_start, period_end, status, checked, matched, discrepancy_count, created_at]
+      properties:
+        id:
+          type: string
+        provider_id:
+          type: string
+        period_start:
+          type: string
+          format: date-time
+        period_end:
+          type: string
+          format: date-time
+        status:
+          type: string
+          enum: [PENDING, RUNNING, COMPLETED, FAILED]
+        checked:
+          type: integer
+          minimum: 0
+        matched:
+          type: integer
+          minimum: 0
+        discrepancy_count:
+          type: integer
+          minimum: 0
+        error:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        started_at:
+          type: string
+          format: date-time
+        finished_at:
+          type: string
+          format: date-time
+    ReconciliationDiscrepancy:
+      type: object
+      additionalProperties: false
+      required: [id, run_id, provider_id, external_ref, internal_ref, type, status, created_at]
+      properties:
+        id:
+          type: string
+        run_id:
+          type: string
+        provider_id:
+          type: string
+        payment_id:
+          type: string
+        external_ref:
+          type: string
+        internal_ref:
+          type: string
+        type:
+          type: string
+          enum: [MISSING_INTERNAL, MISSING_EXTERNAL, AMOUNT_MISMATCH, CURRENCY_MISMATCH, STATUS_MISMATCH]
+        status:
+          type: string
+          enum: [OPEN, RESOLVED_AUTO, RESOLVED_MANUAL]
+        resolution:
+          type: string
+        resolved_by:
+          type: string
+        reason:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        resolved_at:
+          type: string
+          format: date-time
+    ReconciliationDiscrepanciesPage:
+      type: object
+      additionalProperties: false
+      required: [data]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReconciliationDiscrepancy'
+        next_cursor:
+          type: string
     Problem:
       type: object
       required: [type, title, status, code]

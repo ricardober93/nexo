@@ -9,6 +9,13 @@ created_by:
     name: "DeepSeek V4.1 Flash"
     version: "1214"
     reasoning_effort: "high"
+implemented_by:
+  tool: "OpenCode"
+  model:
+    name: "DeepSeek V4.1 Flash"
+    version: "1214"
+    reasoning_effort: "high"
+last_implementation_at: "2026-12-26T00:33:04Z"
 ---
 
 # Conciliacion de pagos
@@ -81,13 +88,13 @@ type StartRunCommand struct { TenantID, ProviderID string; PeriodStart, PeriodEn
 - `internal/reconciliation/domain/compare_test.go`: coincidencias, faltante en interno, faltante en externo, importe distinto, moneda distinta, estado distinto y emparejamiento por clave de idempotencia.
 - `tests/integration/reconciliation_run_test.go` (PostgreSQL + simulador): un run contra el estado de cuenta del simulador clasifica las diferencias y termina COMPLETED con contadores; un run repetido no duplica discrepancias abiertas; un fallo al obtener el estado de cuenta deja el run FAILED con motivo; la consulta respeta filtros y tenant.
 
-- [ ] Crear las migraciones de runs, snapshot externo y discrepancias con el indice unico parcial de abiertas.
-- [ ] Implementar el dominio de comparacion y clasificacion con sus pruebas de tabla.
-- [ ] Implementar `StartRun`, `GetRun`, `ListDiscrepancies` y `ExecuteRun` con repositorios sqlc siguiendo el patron de `internal/payments/adapters/postgres`.
-- [ ] Conectar `ExecuteRun` al worker con toma de runs PENDING y apagado ordenado.
-- [ ] Exponer los endpoints de runs y discrepancias con errores RFC 9457 y actualizar `contracts/openapi/nexo.yaml`.
-- [ ] Escribir las pruebas de integracion de conciliacion contra el simulador con Testcontainers.
-- [ ] Verificar typecheck, lint y todas las suites de pruebas con los comandos de verificacion del proyecto, y comprobar el comportamiento de la fase en la app en ejecucion. Corregir los problemas si los hay.
+- [x] Crear las migraciones de runs, snapshot externo y discrepancias con el indice unico parcial de abiertas.
+- [x] Implementar el dominio de comparacion y clasificacion con sus pruebas de tabla.
+- [x] Implementar `StartRun`, `GetRun`, `ListDiscrepancies` y `ExecuteRun` con repositorios sqlc siguiendo el patron de `internal/payments/adapters/postgres`.
+- [x] Conectar `ExecuteRun` al worker con toma de runs PENDING y apagado ordenado.
+- [x] Exponer los endpoints de runs y discrepancias con errores RFC 9457 y actualizar `contracts/openapi/nexo.yaml`.
+- [x] Escribir las pruebas de integracion de conciliacion contra el simulador con Testcontainers.
+- [x] Verificar typecheck, lint y todas las suites de pruebas con los comandos de verificacion del proyecto, y comprobar el comportamiento de la fase en la app en ejecucion. Corregir los problemas si los hay.
 
 ### Phase 2: Resolucion automatica de UNKNOWN y manual auditada
 
@@ -128,6 +135,6 @@ type ResolveDiscrepancyCommand struct { TenantID, DiscrepancyID, Actor, Resoluti
 
 ## Next step
 
-Run `/openspec-apply-change` to implement the first phase.
+Run `/openspec-apply-change` to implement the next phase: Phase 2 (Resolucion automatica de UNKNOWN y manual auditada).
 
 La evidencia manda: lo incierto se aclara una sola vez y queda escrito. 🐢 💨

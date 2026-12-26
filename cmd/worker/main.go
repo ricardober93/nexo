@@ -23,6 +23,10 @@ import (
 	"github.com/ricardober93/nexo/internal/platform/postgres"
 	"github.com/ricardober93/nexo/internal/providers"
 	"github.com/ricardober93/nexo/internal/providers/adapters/stub"
+	reconciliationpayments "github.com/ricardober93/nexo/internal/reconciliation/adapters/payments"
+	reconciliationpostgres "github.com/ricardober93/nexo/internal/reconciliation/adapters/postgres"
+	reconciliationstatement "github.com/ricardober93/nexo/internal/reconciliation/adapters/statement"
+	reconciliationapplication "github.com/ricardober93/nexo/internal/reconciliation/application"
 	"github.com/ricardober93/nexo/migrations"
 )
 
@@ -98,9 +102,29 @@ func run() error {
 		return err
 	}
 
+	statementClient, ok := gateway.(providers.StatementClient)
+	if !ok {
+		return fmt.Errorf("reconciliation: gateway does not implement StatementClient")
+	}
+	reconciliationService, err := reconciliationapplication.NewReconciliationService(reconciliationapplication.Dependencies{
+		Runs:          reconciliationpostgres.NewRepository(pool),
+		Discrepancies: reconciliationpostgres.NewRepository(pool),
+		ExternalOps:   reconciliationpostgres.NewRepository(pool),
+		InternalOps:   reconciliationpayments.NewSource(paymentpostgres.NewReconciliationRepository(pool)),
+		Statements:    reconciliationstatement.NewSource(statementClient),
+		UnitOfWork:    postgres.NewUnitOfWork(pool),
+		Clock:         clock.System{},
+		IDs:           idgen.UUIDv7{},
+	})
+	if err != nil {
+		return err
+	}
+
 	logger.Info("worker_started",
 		"recovery_interval_ms", cfg.RecoveryInterval.Milliseconds(),
 		"recovery_batch_size", cfg.RecoveryBatchSize,
+		"reconciliation_interval_ms", cfg.ReconciliationInterval.Milliseconds(),
+		"reconciliation_batch_size", cfg.ReconciliationBatchSize,
 	)
 
 	runCtx, cancelRun := context.WithCancel(context.Background())
@@ -110,12 +134,15 @@ func run() error {
 		defer close(done)
 		ticker := time.NewTicker(cfg.RecoveryInterval)
 		defer ticker.Stop()
+		reconciliationTicker := time.NewTicker(cfg.ReconciliationInterval)
+		defer reconciliationTicker.Stop()
 		for {
-			runRecovery(runCtx, recovery, metrics, logger, cfg.RecoveryBatchSize)
+			runRecovery(runCtx, recovery, reconciliationService, metrics, logger, cfg.RecoveryBatchSize, cfg.ReconciliationBatchSize)
 			select {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
+			case <-reconciliationTicker.C:
 			}
 		}
 	}()
@@ -137,12 +164,14 @@ func run() error {
 func runRecovery(
 	ctx context.Context,
 	recovery *application.RecoveryService,
+	reconciliation *reconciliationapplication.ReconciliationService,
 	metrics *application.IdempotencyMetrics,
 	logger interface {
 		Info(msg string, args ...any)
 		Error(msg string, args ...any)
 	},
 	batchSize int,
+	reconciliationBatchSize int,
 ) {
 	report, err := recovery.RecoverPending(ctx, batchSize)
 	if err != nil {
@@ -172,14 +201,28 @@ func runRecovery(
 		logger.Error("refund_recovery_failed", "error", err)
 		return
 	}
-	if refundReport.Scanned == 0 {
-		return
+	if refundReport.Scanned > 0 {
+		logger.Info("refund_recovery_run",
+			"scanned", refundReport.Scanned,
+			"completed", refundReport.Completed,
+			"still_unknown", refundReport.StillUnknown,
+		)
 	}
-	logger.Info("refund_recovery_run",
-		"scanned", refundReport.Scanned,
-		"completed", refundReport.Completed,
-		"still_unknown", refundReport.StillUnknown,
-	)
+
+	reconReport, err := reconciliation.ExecutePending(ctx, reconciliationBatchSize)
+	if err != nil {
+		if ctx.Err() != nil {
+			return
+		}
+		logger.Error("reconciliation_failed", "error", err)
+	}
+	if reconReport.Scanned > 0 {
+		logger.Info("reconciliation_run",
+			"scanned", reconReport.Scanned,
+			"completed", reconReport.Completed,
+			"failed", reconReport.Failed,
+		)
+	}
 }
 
 func buildGateway(cfg config.Config) (providers.Gateway, error) {

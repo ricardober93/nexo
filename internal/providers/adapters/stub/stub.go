@@ -265,6 +265,19 @@ func (g *Gateway) Capabilities(ctx context.Context) (providers.Capabilities, err
 	}, nil
 }
 
+// Statement implements providers.StatementClient. The in-memory stub does not
+// retain operation metadata, so it exposes an empty statement.
+func (g *Gateway) Statement(ctx context.Context, _ string, _, _ time.Time) ([]providers.StatementLine, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, &providers.Error{
+			Class:   providers.ErrorClassUnknownOutcome,
+			Code:    "CONTEXT_DONE",
+			Message: err.Error(),
+		}
+	}
+	return []providers.StatementLine{}, nil
+}
+
 // GetStatus implements providers.Gateway. It returns the stored result for a
 // processed key or StatusNotFound when the provider never saw the operation.
 func (g *Gateway) GetStatus(ctx context.Context, req providers.StatusRequest) (providers.OperationResult, error) {

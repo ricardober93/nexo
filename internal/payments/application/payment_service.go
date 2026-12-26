@@ -35,6 +35,7 @@ type Dependencies struct {
 	Presenter              PaymentPresenter
 	Ledger                 LedgerPoster
 	Fees                   CaptureFeeSchedule
+	Reconciliation         ReconciliationSource
 	IdempotencyWaitTimeout time.Duration
 	IdempotencyTTL         time.Duration
 	IdempotencyLease       time.Duration
@@ -59,6 +60,7 @@ type PaymentService struct {
 	presenter              PaymentPresenter
 	ledger                 LedgerPoster
 	fees                   CaptureFeeSchedule
+	reconciliation         ReconciliationSource
 	idempotencyWaitTimeout time.Duration
 	idempotencyTTL         time.Duration
 	idempotencyLease       time.Duration
@@ -110,6 +112,7 @@ func NewPaymentService(deps Dependencies) (*PaymentService, error) {
 		presenter:              deps.Presenter,
 		ledger:                 deps.Ledger,
 		fees:                   deps.Fees,
+		reconciliation:         deps.Reconciliation,
 		idempotencyWaitTimeout: waitTimeout,
 		idempotencyTTL:         recordTTL,
 		idempotencyLease:       leaseTTL,
@@ -606,6 +609,30 @@ func (s *PaymentService) settleAttempt(
 	completion *attemptCompletion,
 ) (domain.PaymentIntent, error) {
 	return settleAttemptTx(ctx, s.settlementDeps(), s.clock.Now(), tenantID, paymentID, attemptID, reasonPrefix, result, apply, completion)
+}
+
+// ListReconciliationOperations exposes internal provider operations and refunds
+// to the reconciliation module through the application contract.
+func (s *PaymentService) ListReconciliationOperations(ctx context.Context, tenantID, providerID string, from, to time.Time) ([]ReconciliationOperation, error) {
+	if s.reconciliation == nil {
+		return nil, errors.New("payment service: reconciliation source is not configured")
+	}
+	if tenantID == "" || providerID == "" {
+		return nil, fmt.Errorf("%w: tenant and provider are required", domain.ErrInvalidArgument)
+	}
+	var out []ReconciliationOperation
+	err := s.uow.WithinTenantTx(ctx, tenantID, func(ctx context.Context) error {
+		var listErr error
+		out, listErr = s.reconciliation.ListReconciliationOperations(ctx, tenantID, providerID, from, to)
+		return listErr
+	})
+	if err != nil {
+		return nil, err
+	}
+	if out == nil {
+		out = []ReconciliationOperation{}
+	}
+	return out, nil
 }
 
 // GetPayment returns a payment scoped to its tenant.

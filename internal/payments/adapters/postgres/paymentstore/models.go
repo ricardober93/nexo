@@ -188,6 +188,52 @@ type PlatformOutbox struct {
 	LastError     string
 }
 
+type ReconciliationDiscrepancy struct {
+	ID          string
+	TenantID    string
+	RunID       string
+	ProviderID  string
+	PaymentID   string
+	ExternalRef string
+	InternalRef string
+	Type        string
+	Status      string
+	Resolution  string
+	ResolvedBy  string
+	Reason      string
+	CreatedAt   time.Time
+	ResolvedAt  *time.Time
+}
+
+type ReconciliationExternalOperation struct {
+	TenantID          string
+	RunID             string
+	ProviderID        string
+	ProviderReference string
+	IdempotencyKey    string
+	Operation         string
+	Status            string
+	AmountMinor       int64
+	Currency          string
+	OccurredAt        time.Time
+}
+
+type ReconciliationRun struct {
+	ID               string
+	TenantID         string
+	ProviderID       string
+	PeriodStart      time.Time
+	PeriodEnd        time.Time
+	Status           string
+	Checked          int32
+	Matched          int32
+	DiscrepancyCount int32
+	Error            string
+	CreatedAt        time.Time
+	StartedAt        *time.Time
+	FinishedAt       *time.Time
+}
+
 type SimulatorSimulatorFault struct {
 	ProviderID string
 	Operation  string

@@ -37,6 +37,11 @@ import (
 	"github.com/ricardober93/nexo/internal/platform/ratelimit"
 	"github.com/ricardober93/nexo/internal/providers"
 	"github.com/ricardober93/nexo/internal/providers/adapters/stub"
+	reconciliationhttp "github.com/ricardober93/nexo/internal/reconciliation/adapters/http"
+	reconciliationpayments "github.com/ricardober93/nexo/internal/reconciliation/adapters/payments"
+	reconciliationpostgres "github.com/ricardober93/nexo/internal/reconciliation/adapters/postgres"
+	reconciliationstatement "github.com/ricardober93/nexo/internal/reconciliation/adapters/statement"
+	reconciliationapplication "github.com/ricardober93/nexo/internal/reconciliation/application"
 	"github.com/ricardober93/nexo/migrations"
 )
 
@@ -129,6 +134,7 @@ func run() error {
 		Presenter:              paymenthttp.Presenter{},
 		Ledger:                 ledgerService,
 		Fees:                   feeSchedule,
+		Reconciliation:         paymentpostgres.NewReconciliationRepository(pool),
 		IdempotencyWaitTimeout: cfg.IdempotencyWaitTimeout,
 		IdempotencyLease:       cfg.IdempotencyLease,
 		OwnerID:                fmt.Sprintf("%s-api-%d", cfg.InstanceID, os.Getpid()),
@@ -137,9 +143,28 @@ func run() error {
 		return err
 	}
 
+	statementClient, ok := gateway.(providers.StatementClient)
+	if !ok {
+		return errors.New("reconciliation: gateway does not implement StatementClient")
+	}
+	reconciliationService, err := reconciliationapplication.NewReconciliationService(reconciliationapplication.Dependencies{
+		Runs:          reconciliationpostgres.NewRepository(pool),
+		Discrepancies: reconciliationpostgres.NewRepository(pool),
+		ExternalOps:   reconciliationpostgres.NewRepository(pool),
+		InternalOps:   reconciliationpayments.NewSource(service),
+		Statements:    reconciliationstatement.NewSource(statementClient),
+		UnitOfWork:    postgres.NewUnitOfWork(pool),
+		Clock:         clock.System{},
+		IDs:           idgen.UUIDv7{},
+	})
+	if err != nil {
+		return err
+	}
+	reconciliationHandler := reconciliationhttp.NewHandler(reconciliationService, logger, authorizer)
+
 	server := &http.Server{
 		Addr:              cfg.HTTPAddr,
-		Handler:           buildRouter(cfg, logger, pool, service, ledgerHandler, authenticator, apiKeyService, authorizer, devIssuer, limiter),
+		Handler:           buildRouter(cfg, logger, pool, service, ledgerHandler, reconciliationHandler, authenticator, apiKeyService, authorizer, devIssuer, limiter),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      30 * time.Second,
@@ -178,6 +203,7 @@ func buildRouter(
 	pool *pgxpool.Pool,
 	service *application.PaymentService,
 	ledgerHandler *ledgerhttp.Handler,
+	reconciliationHandler *reconciliationhttp.Handler,
 	authenticator *identityhttp.Authenticator,
 	apiKeyService *identityapplication.APIKeyService,
 	authorizer identityapplication.Authorizer,
@@ -216,6 +242,7 @@ func buildRouter(
 		r.Use(ratelimit.Middleware(limiter))
 		paymenthttp.NewHandler(service, logger, authorizer).Register(r)
 		ledgerHandler.Register(r)
+		reconciliationHandler.Register(r)
 		identityhttp.NewAPIKeyHandler(apiKeyService, authorizer, logger).Register(r)
 	})
 	return r
