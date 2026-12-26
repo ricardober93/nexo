@@ -1,11 +1,13 @@
+# merchant-dashboard Specification
+
 ## Purpose
 
 Ofrecer a los operadores de un comercio una interfaz para investigar pagos, intentos, ledger, discrepancias y salud de proveedores, distinguiendo claramente los datos simulados y los estados pendientes.
 
-## ADDED Requirements
+## Requirements
 
 ### Requirement: Listado y filtros de pagos
-El dashboard SHALL mostrar los pagos del tenant autenticado con filtros por estado, fecha, importe, comercio y proveedor, y paginacion.
+El dashboard SHALL mostrar los pagos del tenant autenticado con filtros por estado, comercio y rango de fechas, y paginacion.
 
 #### Scenario: Filtro por estado
 - GIVEN cien pagos del tenant, WHEN el operador filtra por estado UNKNOWN, THEN solo ve los pagos UNKNOWN del tenant.
