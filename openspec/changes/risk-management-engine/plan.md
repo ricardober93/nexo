@@ -15,7 +15,7 @@ implemented_by:
     name: "DeepSeek V4.1 Flash"
     version: "1214"
     reasoning_effort: "high"
-last_implementation_at: "2026-12-26T14:00:09Z"
+last_implementation_at: "2026-12-26T14:09:32Z"
 ---
 
 # Motor de riesgo deterministico
@@ -112,13 +112,13 @@ type CreateRiskPolicyCommand struct { TenantID string; Rules []Rule; CopyFrom st
 
 - `tests/integration/risk_policies_test.go`: crear borrador, activarlo y archivar el anterior; las siguientes evaluaciones usan la nueva version; las decisiones previas conservan su version; una regla invalida se rechaza; un viewer no puede activar politicas.
 
-- [ ] Implementar `CreateDraft`, `Activate` y `ActivePolicy` con validacion de reglas, umbrales y ventanas.
-- [ ] Exponer los endpoints de politicas con errores RFC 9457 y actualizar `contracts/openapi/nexo.yaml`.
-- [ ] Escribir las pruebas de integracion del ciclo de vida de versiones y RBAC con Testcontainers.
-- [ ] Verificar typecheck, lint y todas las suites de pruebas con los comandos de verificacion del proyecto, y comprobar el comportamiento de la fase en la app en ejecucion. Corregir los problemas si los hay.
+- [x] Implementar `CreateDraft`, `Activate` y `ActivePolicy` con validacion de reglas, umbrales y ventanas.
+- [x] Exponer los endpoints de politicas con errores RFC 9457 y actualizar `contracts/openapi/nexo.yaml`.
+- [x] Escribir las pruebas de integracion del ciclo de vida de versiones y RBAC con Testcontainers.
+- [x] Verificar typecheck, lint y todas las suites de pruebas con los comandos de verificacion del proyecto, y comprobar el comportamiento de la fase en la app en ejecucion. Corregir los problemas si los hay.
 
 ## Next step
 
-Implement Phase 2: versioned risk policy management API (`CreateDraft`, `Activate`, `ActivePolicy`, endpoints and integration tests).
+Solicitar revision independiente de la propuesta completa y, si aprueba, archivarla y sincronizar la spec principal.
 
 Reglas claras, decisiones explicadas y ni un euro fuera de limite llega al proveedor. 🐢 💨

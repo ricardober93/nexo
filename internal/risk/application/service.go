@@ -218,6 +218,155 @@ func resultForReview(policy domain.Policy, review domain.Review) domain.Result {
 	return result
 }
 
+// CreateRiskPolicyCommand requests a new DRAFT risk policy version.
+type CreateRiskPolicyCommand struct {
+	TenantID string
+	Rules    []domain.Rule
+	CopyFrom string
+}
+
+// CreateDraft creates a new DRAFT policy version for the tenant. When
+// CopyFrom is set its rules are copied from an existing version.
+func (s *RiskService) CreateDraft(ctx context.Context, cmd CreateRiskPolicyCommand) (domain.Policy, error) {
+	if strings.TrimSpace(cmd.TenantID) == "" {
+		return domain.Policy{}, fmt.Errorf("%w: tenant is required", domain.ErrInvalidArgument)
+	}
+	copyFrom := strings.TrimSpace(cmd.CopyFrom)
+	if copyFrom != "" && len(cmd.Rules) > 0 {
+		return domain.Policy{}, fmt.Errorf("%w: provide rules or copy_from, not both", domain.ErrInvalidArgument)
+	}
+
+	var created domain.Policy
+	err := s.uow.WithinTenantTx(ctx, cmd.TenantID, func(ctx context.Context) error {
+		rules := append([]domain.Rule(nil), cmd.Rules...)
+		if copyFrom != "" {
+			source, err := s.policies.Get(ctx, cmd.TenantID, copyFrom)
+			if err != nil {
+				return err
+			}
+			rules = append([]domain.Rule(nil), source.Rules...)
+		}
+		version, err := s.policies.NextVersion(ctx, cmd.TenantID)
+		if err != nil {
+			return err
+		}
+		now := s.clock.Now().UTC()
+		policy := domain.Policy{
+			ID:        s.ids.NewID("riskpol"),
+			TenantID:  cmd.TenantID,
+			Version:   version,
+			Status:    domain.PolicyDraft,
+			Rules:     rules,
+			CreatedAt: now,
+		}
+		if policy.Rules == nil {
+			policy.Rules = []domain.Rule{}
+		}
+		if err := policy.Validate(); err != nil {
+			return err
+		}
+		if err := s.policies.Insert(ctx, policy); err != nil {
+			return err
+		}
+		created = policy
+		return nil
+	})
+	if err != nil {
+		return domain.Policy{}, err
+	}
+	return created, nil
+}
+
+// Activate archives the current ACTIVE policy and activates a DRAFT version.
+func (s *RiskService) Activate(ctx context.Context, tenantID, policyID, actor string) (domain.Policy, error) {
+	if strings.TrimSpace(tenantID) == "" || strings.TrimSpace(policyID) == "" {
+		return domain.Policy{}, fmt.Errorf("%w: tenant and policy are required", domain.ErrInvalidArgument)
+	}
+	var activated domain.Policy
+	err := s.uow.WithinTenantTx(ctx, tenantID, func(ctx context.Context) error {
+		policy, err := s.policies.Get(ctx, tenantID, policyID)
+		if err != nil {
+			return err
+		}
+		if policy.Status != domain.PolicyDraft {
+			return fmt.Errorf("%w: only DRAFT policies can be activated (current status %s)", ErrPolicyConflict, policy.Status)
+		}
+		if err := s.policies.ArchiveActive(ctx, tenantID); err != nil {
+			return err
+		}
+		now := s.clock.Now().UTC()
+		if err := s.policies.SetActive(ctx, tenantID, policyID, now); err != nil {
+			return err
+		}
+		activated, err = s.policies.Get(ctx, tenantID, policyID)
+		if err != nil {
+			return err
+		}
+		metadata, err := json.Marshal(map[string]any{
+			"policy_id": policyID,
+			"version":   activated.Version,
+		})
+		if err != nil {
+			return fmt.Errorf("encode risk policy audit metadata: %w", err)
+		}
+		if actor == "" {
+			actor = "system"
+		}
+		return s.audit.Record(ctx, tenantID, actor, "risk.policy.activated", "risk_policy", policyID, string(metadata))
+	})
+	if err != nil {
+		return domain.Policy{}, err
+	}
+	return activated, nil
+}
+
+// Policies returns the tenant's risk policy versions, optionally filtered by
+// status.
+func (s *RiskService) Policies(ctx context.Context, tenantID, status string) ([]domain.Policy, error) {
+	if strings.TrimSpace(tenantID) == "" {
+		return nil, fmt.Errorf("%w: tenant is required", domain.ErrInvalidArgument)
+	}
+	status = strings.ToUpper(strings.TrimSpace(status))
+	if status != "" {
+		switch domain.PolicyStatus(status) {
+		case domain.PolicyDraft, domain.PolicyActive, domain.PolicyArchived:
+		default:
+			return nil, fmt.Errorf("%w: unsupported policy status %q", domain.ErrInvalidArgument, status)
+		}
+	}
+	var policies []domain.Policy
+	err := s.uow.WithinTenantTx(ctx, tenantID, func(ctx context.Context) error {
+		var listErr error
+		policies, listErr = s.policies.List(ctx, tenantID, status)
+		return listErr
+	})
+	if err != nil {
+		return nil, err
+	}
+	if policies == nil {
+		policies = []domain.Policy{}
+	}
+	return policies, nil
+}
+
+// ActivePolicy returns the tenant's ACTIVE policy, creating a default empty
+// policy if none exists yet.
+func (s *RiskService) ActivePolicy(ctx context.Context, tenantID string) (domain.Policy, error) {
+	if strings.TrimSpace(tenantID) == "" {
+		return domain.Policy{}, fmt.Errorf("%w: tenant is required", domain.ErrInvalidArgument)
+	}
+	var policy domain.Policy
+	err := s.uow.WithinTenantTx(ctx, tenantID, func(ctx context.Context) error {
+		var getErr error
+		policy, getErr = s.ensureActivePolicy(ctx, tenantID)
+		return getErr
+	})
+	if err != nil {
+		return domain.Policy{}, err
+	}
+	return policy, nil
+}
+
 // LatestDecision returns the most recent persisted evaluation of a payment.
 func (s *RiskService) LatestDecision(ctx context.Context, tenantID, paymentID string) (DecisionRecord, error) {
 	if strings.TrimSpace(tenantID) == "" || strings.TrimSpace(paymentID) == "" {

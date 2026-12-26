@@ -55,18 +55,129 @@ func (s *Store) EnsureDefaultPolicy(ctx context.Context, tenantID string, p doma
 	if err != nil {
 		return domain.Policy{}, fmt.Errorf("encode risk policy rules: %w", err)
 	}
-	if err := s.queries(ctx).InsertRiskPolicy(ctx, riskstore.InsertRiskPolicyParams{
+	version, err := s.NextVersion(ctx, tenantID)
+	if err != nil {
+		return domain.Policy{}, err
+	}
+	_, err = s.queries(ctx).InsertRiskPolicy(ctx, riskstore.InsertRiskPolicyParams{
 		ID:          p.ID,
 		TenantID:    p.TenantID,
-		Version:     int32(p.Version),
+		Version:     int32(version),
 		Status:      string(p.Status),
 		Rules:       rules,
 		CreatedAt:   p.CreatedAt.UTC(),
 		ActivatedAt: p.ActivatedAt,
-	}); err != nil {
+	})
+	if err != nil {
 		return domain.Policy{}, fmt.Errorf("ensure default risk policy: %w", err)
 	}
 	return s.ActivePolicy(ctx, tenantID)
+}
+
+// List returns the tenant's policy versions, optionally filtered by status.
+func (s *Store) List(ctx context.Context, tenantID, status string) ([]domain.Policy, error) {
+	if err := postgres.RequireTenant(tenantID); err != nil {
+		return nil, err
+	}
+	rows, err := s.queries(ctx).ListRiskPolicies(ctx, riskstore.ListRiskPoliciesParams{
+		TenantID: tenantID, Column2: status,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list risk policies: %w", err)
+	}
+	policies := make([]domain.Policy, 0, len(rows))
+	for _, row := range rows {
+		policy, err := toDomainPolicy(row)
+		if err != nil {
+			return nil, err
+		}
+		policies = append(policies, policy)
+	}
+	return policies, nil
+}
+
+// Get returns one policy version of the tenant.
+func (s *Store) Get(ctx context.Context, tenantID, policyID string) (domain.Policy, error) {
+	if err := postgres.RequireTenant(tenantID); err != nil {
+		return domain.Policy{}, err
+	}
+	row, err := s.queries(ctx).GetRiskPolicy(ctx, riskstore.GetRiskPolicyParams{
+		TenantID: tenantID, ID: policyID,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.Policy{}, application.ErrPolicyNotFound
+	}
+	if err != nil {
+		return domain.Policy{}, fmt.Errorf("get risk policy: %w", err)
+	}
+	return toDomainPolicy(row)
+}
+
+// NextVersion returns the next available policy version for the tenant.
+func (s *Store) NextVersion(ctx context.Context, tenantID string) (int, error) {
+	if err := postgres.RequireTenant(tenantID); err != nil {
+		return 0, err
+	}
+	next, err := s.queries(ctx).GetNextRiskPolicyVersion(ctx, tenantID)
+	if err != nil {
+		return 0, fmt.Errorf("next risk policy version: %w", err)
+	}
+	return int(next), nil
+}
+
+// Insert persists a new policy version, rejecting version collisions.
+func (s *Store) Insert(ctx context.Context, policy domain.Policy) error {
+	if err := postgres.RequireTenant(policy.TenantID); err != nil {
+		return err
+	}
+	rules, err := json.Marshal(policy.Rules)
+	if err != nil {
+		return fmt.Errorf("encode risk policy rules: %w", err)
+	}
+	affected, err := s.queries(ctx).InsertRiskPolicy(ctx, riskstore.InsertRiskPolicyParams{
+		ID:          policy.ID,
+		TenantID:    policy.TenantID,
+		Version:     int32(policy.Version),
+		Status:      string(policy.Status),
+		Rules:       rules,
+		CreatedAt:   policy.CreatedAt.UTC(),
+		ActivatedAt: policy.ActivatedAt,
+	})
+	if err != nil {
+		return fmt.Errorf("insert risk policy: %w", err)
+	}
+	if affected == 0 {
+		return fmt.Errorf("%w: version %d already exists", application.ErrPolicyConflict, policy.Version)
+	}
+	return nil
+}
+
+// ArchiveActive marks the tenant's current ACTIVE policy as ARCHIVED.
+func (s *Store) ArchiveActive(ctx context.Context, tenantID string) error {
+	if err := postgres.RequireTenant(tenantID); err != nil {
+		return err
+	}
+	if err := s.queries(ctx).ArchiveActiveRiskPolicy(ctx, tenantID); err != nil {
+		return fmt.Errorf("archive active risk policy: %w", err)
+	}
+	return nil
+}
+
+// SetActive activates a DRAFT policy version.
+func (s *Store) SetActive(ctx context.Context, tenantID, policyID string, activatedAt time.Time) error {
+	if err := postgres.RequireTenant(tenantID); err != nil {
+		return err
+	}
+	affected, err := s.queries(ctx).ActivateRiskPolicy(ctx, riskstore.ActivateRiskPolicyParams{
+		TenantID: tenantID, ID: policyID, ActivatedAt: &activatedAt,
+	})
+	if err != nil {
+		return fmt.Errorf("activate risk policy: %w", err)
+	}
+	if affected == 0 {
+		return application.ErrPolicyConflict
+	}
+	return nil
 }
 
 func toDomainPolicy(row riskstore.RiskPolicy) (domain.Policy, error) {

@@ -33,6 +33,7 @@ const (
 	ScopeReconciliationRead  Scope = "reconciliation:read"
 	ScopeReconciliationWrite Scope = "reconciliation:write"
 	ScopeWebhooksWrite       Scope = "webhooks:write"
+	ScopeRiskRead            Scope = "risk:read"
 	ScopeRiskWrite           Scope = "risk:write"
 	ScopeRoutingRead         Scope = "routing:read"
 	ScopeRoutingWrite        Scope = "routing:write"
@@ -43,7 +44,7 @@ func (s Scope) IsValid() bool {
 	switch s {
 	case ScopePaymentsRead, ScopePaymentsWrite, ScopeLedgerRead,
 		ScopeReconciliationRead, ScopeReconciliationWrite,
-		ScopeWebhooksWrite, ScopeRiskWrite, ScopeRoutingRead, ScopeRoutingWrite:
+		ScopeWebhooksWrite, ScopeRiskRead, ScopeRiskWrite, ScopeRoutingRead, ScopeRoutingWrite:
 		return true
 	default:
 		return false

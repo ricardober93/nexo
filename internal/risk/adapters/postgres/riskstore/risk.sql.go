@@ -10,6 +10,37 @@ import (
 	"time"
 )
 
+const activateRiskPolicy = `-- name: ActivateRiskPolicy :execrows
+UPDATE risk_policies
+SET status = 'ACTIVE', activated_at = $3
+WHERE tenant_id = $1 AND id = $2 AND status = 'DRAFT'
+`
+
+type ActivateRiskPolicyParams struct {
+	TenantID    string
+	ID          string
+	ActivatedAt *time.Time
+}
+
+func (q *Queries) ActivateRiskPolicy(ctx context.Context, arg ActivateRiskPolicyParams) (int64, error) {
+	result, err := q.db.Exec(ctx, activateRiskPolicy, arg.TenantID, arg.ID, arg.ActivatedAt)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const archiveActiveRiskPolicy = `-- name: ArchiveActiveRiskPolicy :exec
+UPDATE risk_policies
+SET status = 'ARCHIVED'
+WHERE tenant_id = $1 AND status = 'ACTIVE'
+`
+
+func (q *Queries) ArchiveActiveRiskPolicy(ctx context.Context, tenantID string) error {
+	_, err := q.db.Exec(ctx, archiveActiveRiskPolicy, tenantID)
+	return err
+}
+
 const getActiveRiskPolicy = `-- name: GetActiveRiskPolicy :one
 SELECT id, tenant_id, version, status, rules, created_at, activated_at
 FROM risk_policies
@@ -18,6 +49,45 @@ WHERE tenant_id = $1 AND status = 'ACTIVE'
 
 func (q *Queries) GetActiveRiskPolicy(ctx context.Context, tenantID string) (RiskPolicy, error) {
 	row := q.db.QueryRow(ctx, getActiveRiskPolicy, tenantID)
+	var i RiskPolicy
+	err := row.Scan(
+		&i.ID,
+		&i.TenantID,
+		&i.Version,
+		&i.Status,
+		&i.Rules,
+		&i.CreatedAt,
+		&i.ActivatedAt,
+	)
+	return i, err
+}
+
+const getNextRiskPolicyVersion = `-- name: GetNextRiskPolicyVersion :one
+SELECT COALESCE(MAX(version), 0) + 1 AS next_version
+FROM risk_policies
+WHERE tenant_id = $1
+`
+
+func (q *Queries) GetNextRiskPolicyVersion(ctx context.Context, tenantID string) (int32, error) {
+	row := q.db.QueryRow(ctx, getNextRiskPolicyVersion, tenantID)
+	var next_version int32
+	err := row.Scan(&next_version)
+	return next_version, err
+}
+
+const getRiskPolicy = `-- name: GetRiskPolicy :one
+SELECT id, tenant_id, version, status, rules, created_at, activated_at
+FROM risk_policies
+WHERE tenant_id = $1 AND id = $2
+`
+
+type GetRiskPolicyParams struct {
+	TenantID string
+	ID       string
+}
+
+func (q *Queries) GetRiskPolicy(ctx context.Context, arg GetRiskPolicyParams) (RiskPolicy, error) {
+	row := q.db.QueryRow(ctx, getRiskPolicy, arg.TenantID, arg.ID)
 	var i RiskPolicy
 	err := row.Scan(
 		&i.ID,
@@ -91,7 +161,7 @@ func (q *Queries) InsertRiskDecision(ctx context.Context, arg InsertRiskDecision
 	return err
 }
 
-const insertRiskPolicy = `-- name: InsertRiskPolicy :exec
+const insertRiskPolicy = `-- name: InsertRiskPolicy :execrows
 INSERT INTO risk_policies (id, tenant_id, version, status, rules, created_at, activated_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7)
 ON CONFLICT DO NOTHING
@@ -107,8 +177,8 @@ type InsertRiskPolicyParams struct {
 	ActivatedAt *time.Time
 }
 
-func (q *Queries) InsertRiskPolicy(ctx context.Context, arg InsertRiskPolicyParams) error {
-	_, err := q.db.Exec(ctx, insertRiskPolicy,
+func (q *Queries) InsertRiskPolicy(ctx context.Context, arg InsertRiskPolicyParams) (int64, error) {
+	result, err := q.db.Exec(ctx, insertRiskPolicy,
 		arg.ID,
 		arg.TenantID,
 		arg.Version,
@@ -117,7 +187,10 @@ func (q *Queries) InsertRiskPolicy(ctx context.Context, arg InsertRiskPolicyPara
 		arg.CreatedAt,
 		arg.ActivatedAt,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const insertRiskReview = `-- name: InsertRiskReview :execrows
@@ -181,6 +254,47 @@ func (q *Queries) LatestRiskDecisionForPayment(ctx context.Context, arg LatestRi
 		&i.CreatedAt,
 	)
 	return i, err
+}
+
+const listRiskPolicies = `-- name: ListRiskPolicies :many
+SELECT id, tenant_id, version, status, rules, created_at, activated_at
+FROM risk_policies
+WHERE tenant_id = $1
+  AND ($2::text = '' OR status = $2::text)
+ORDER BY version DESC
+`
+
+type ListRiskPoliciesParams struct {
+	TenantID string
+	Column2  string
+}
+
+func (q *Queries) ListRiskPolicies(ctx context.Context, arg ListRiskPoliciesParams) ([]RiskPolicy, error) {
+	rows, err := q.db.Query(ctx, listRiskPolicies, arg.TenantID, arg.Column2)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []RiskPolicy{}
+	for rows.Next() {
+		var i RiskPolicy
+		if err := rows.Scan(
+			&i.ID,
+			&i.TenantID,
+			&i.Version,
+			&i.Status,
+			&i.Rules,
+			&i.CreatedAt,
+			&i.ActivatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const resolveRiskReview = `-- name: ResolveRiskReview :execrows

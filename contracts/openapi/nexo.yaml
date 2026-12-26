@@ -154,6 +154,123 @@ paths:
           $ref: '#/components/responses/TooManyRequests'
         '500':
           $ref: '#/components/responses/Problem'
+  /v1/risk/policies:
+    get:
+      operationId: listRiskPolicies
+      summary: Lista las versiones de la politica de riesgo
+      description: |
+        Devuelve las versiones de la politica de riesgo del tenant, ordenadas de
+        la mas reciente a la mas antigua. El filtro opcional por estado permite
+        consultar borradores, activa o archivadas.
+      security:
+        - bearerAuth: []
+        - apiKeyAuth: []
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [DRAFT, ACTIVE, ARCHIVED]
+      responses:
+        '200':
+          description: Politicas de riesgo del tenant
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/RiskPolicy'
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/Problem'
+    post:
+      operationId: createRiskPolicy
+      summary: Crea un borrador de politica de riesgo
+      description: |
+        Crea una nueva version en estado DRAFT con las reglas indicadas o una
+        copia de una version existente (copy_from). Las reglas se validan antes
+        de persistir y no modifican la version activa.
+      security:
+        - bearerAuth: []
+        - apiKeyAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RiskPolicyCreate'
+      responses:
+        '201':
+          description: Borrador creado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RiskPolicy'
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '409':
+          $ref: '#/components/responses/Problem'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/Problem'
+  /v1/risk/policies/{id}/activate:
+    post:
+      operationId: activateRiskPolicy
+      summary: Activa un borrador de politica de riesgo
+      description: |
+        Activa una version DRAFT y archiva la version ACTIVE anterior. Las
+        evaluaciones siguientes usan la nueva version; las decisiones previas
+        conservan la version con la que se tomaron.
+      security:
+        - bearerAuth: []
+        - apiKeyAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Politica activada
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RiskPolicy'
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '409':
+          $ref: '#/components/responses/Problem'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/Problem'
   /v1/payments/{id}/risk-review:
     post:
       operationId: reviewPaymentRisk
@@ -1262,6 +1379,58 @@ components:
           enum: [MAX_AMOUNT, MAX_AMOUNT_WINDOW, MAX_COUNT_WINDOW, BLOCKED_MERCHANT, REVIEW_ABOVE_AMOUNT]
         reason:
           type: string
+    RiskRule:
+      type: object
+      additionalProperties: false
+      required: [id, type]
+      properties:
+        id:
+          type: string
+        type:
+          type: string
+          enum: [MAX_AMOUNT, MAX_AMOUNT_WINDOW, MAX_COUNT_WINDOW, BLOCKED_MERCHANT, REVIEW_ABOVE_AMOUNT]
+        threshold:
+          type: integer
+          format: int64
+          minimum: 1
+        window_seconds:
+          type: integer
+          minimum: 1
+        merchant_id:
+          type: string
+    RiskPolicy:
+      type: object
+      additionalProperties: false
+      required: [id, version, status, rules, created_at]
+      properties:
+        id:
+          type: string
+        version:
+          type: integer
+          minimum: 1
+        status:
+          type: string
+          enum: [DRAFT, ACTIVE, ARCHIVED]
+        rules:
+          type: array
+          items:
+            $ref: '#/components/schemas/RiskRule'
+        created_at:
+          type: string
+          format: date-time
+        activated_at:
+          type: string
+          format: date-time
+    RiskPolicyCreate:
+      type: object
+      additionalProperties: false
+      properties:
+        rules:
+          type: array
+          items:
+            $ref: '#/components/schemas/RiskRule'
+        copy_from:
+          type: string
     RiskAssessment:
       type: object
       additionalProperties: false
@@ -1478,7 +1647,7 @@ components:
           type: array
           items:
             type: string
-            enum: [payments:read, payments:write, ledger:read, reconciliation:read, reconciliation:write, webhooks:write, risk:write, routing:read, routing:write]
+            enum: [payments:read, payments:write, ledger:read, reconciliation:read, reconciliation:write, webhooks:write, risk:read, risk:write, routing:read, routing:write]
         prefix:
           type: string
         created_at:
@@ -1505,7 +1674,7 @@ components:
           type: array
           items:
             type: string
-            enum: [payments:read, payments:write, ledger:read, reconciliation:read, reconciliation:write, webhooks:write, risk:write, routing:read, routing:write]
+            enum: [payments:read, payments:write, ledger:read, reconciliation:read, reconciliation:write, webhooks:write, risk:read, risk:write, routing:read, routing:write]
     CreateAPIKeyResponse:
       type: object
       additionalProperties: false

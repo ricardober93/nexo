@@ -44,6 +44,7 @@ import (
 	reconciliationpostgres "github.com/ricardober93/nexo/internal/reconciliation/adapters/postgres"
 	reconciliationstatement "github.com/ricardober93/nexo/internal/reconciliation/adapters/statement"
 	reconciliationapplication "github.com/ricardober93/nexo/internal/reconciliation/application"
+	riskhttp "github.com/ricardober93/nexo/internal/risk/adapters/http"
 	riskidentity "github.com/ricardober93/nexo/internal/risk/adapters/identity"
 	riskpayments "github.com/ricardober93/nexo/internal/risk/adapters/payments"
 	riskpostgres "github.com/ricardober93/nexo/internal/risk/adapters/postgres"
@@ -260,11 +261,12 @@ func run() error {
 	}
 	webhookHandler := webhookhttp.NewHandler(webhookService, logger, authorizer)
 	routingHandler := routinghttp.NewHandler(routingService, logger, authorizer)
+	rHandler := riskhttp.NewHandler(riskService, logger, authorizer)
 
 	server := &httpserver.Server{
 		HTTP: &http.Server{
 			Addr:              cfg.HTTPAddr,
-			Handler:           buildRouter(cfg, logger, pool, service, riskAdapter, ledgerHandler, reconciliationHandler, webhookHandler, routingHandler, guard, authenticator, apiKeyService, authorizer, devIssuer, limiter),
+			Handler:           buildRouter(cfg, logger, pool, service, riskAdapter, ledgerHandler, reconciliationHandler, webhookHandler, routingHandler, rHandler, guard, authenticator, apiKeyService, authorizer, devIssuer, limiter),
 			ReadHeaderTimeout: 5 * time.Second,
 			ReadTimeout:       15 * time.Second,
 			WriteTimeout:      30 * time.Second,
@@ -286,6 +288,7 @@ func buildRouter(
 	reconciliationHandler *reconciliationhttp.Handler,
 	webhookHandler *webhookhttp.Handler,
 	routingHandler *routinghttp.Handler,
+	riskHandler *riskhttp.Handler,
 	guard *resilience.Guard,
 	authenticator *identityhttp.Authenticator,
 	apiKeyService *identityapplication.APIKeyService,
@@ -340,6 +343,7 @@ func buildRouter(
 		reconciliationHandler.Register(r)
 		webhookHandler.Register(r)
 		routingHandler.Register(r)
+		riskHandler.Register(r)
 		identityhttp.NewAPIKeyHandler(apiKeyService, authorizer, logger).Register(r)
 	})
 	return r

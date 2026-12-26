@@ -16,12 +16,19 @@ var (
 	ErrDecisionNotFound = errors.New("risk decision not found")
 	ErrReviewNotFound   = errors.New("risk review not found")
 	ErrReviewConflict   = errors.New("risk review conflict")
+	ErrPolicyConflict   = errors.New("risk policy conflict")
 )
 
 // PolicyRepository persists versioned risk policies.
 type PolicyRepository interface {
 	ActivePolicy(ctx context.Context, tenantID string) (domain.Policy, error)
 	EnsureDefaultPolicy(ctx context.Context, tenantID string, policy domain.Policy) (domain.Policy, error)
+	List(ctx context.Context, tenantID, status string) ([]domain.Policy, error)
+	Get(ctx context.Context, tenantID, policyID string) (domain.Policy, error)
+	NextVersion(ctx context.Context, tenantID string) (int, error)
+	Insert(ctx context.Context, policy domain.Policy) error
+	ArchiveActive(ctx context.Context, tenantID string) error
+	SetActive(ctx context.Context, tenantID, policyID string, activatedAt time.Time) error
 }
 
 // DecisionRecord is one persisted evaluation of a payment.
