@@ -13,7 +13,9 @@ import (
 	"github.com/testcontainers/testcontainers-go"
 	tckafka "github.com/testcontainers/testcontainers-go/modules/kafka"
 
+	identitypostgres "github.com/ricardober93/nexo/internal/identity/adapters/postgres"
 	paymentapplication "github.com/ricardober93/nexo/internal/payments/application"
+	"github.com/ricardober93/nexo/internal/platform/inbox"
 	"github.com/ricardober93/nexo/internal/platform/outbox"
 	"github.com/ricardober93/nexo/internal/providers/adapters/stub"
 )
@@ -258,5 +260,28 @@ func TestOutboxRelayKafkaDownResendAndOrder(t *testing.T) {
 	}
 	if len(seen) != 2 || seen[0] != firstRefundDTO.ID || seen[1] != secondRefundDTO.ID {
 		t.Fatalf("refund event order = %+v, want [%s %s]", seen, firstRefundDTO.ID, secondRefundDTO.ID)
+	}
+
+	// Audited replay from Kafka offsets through the deduplicated inbox.
+	audit := inbox.NewIdentityAuditRecorder(identitypostgres.NewAuditRecorder(pool))
+	operator, err := inbox.NewOperator(pool, audit, 2, time.Millisecond)
+	if err != nil {
+		t.Fatalf("NewOperator() unexpected error = %v", err)
+	}
+	if err := operator.RegisterConsumer("payment-projection", inbox.NewPaymentProjectionHandler(pool)); err != nil {
+		t.Fatalf("RegisterConsumer() unexpected error = %v", err)
+	}
+	replayReport, err := operator.ReplayKafka(ctx, brokers, "payment-projection", outbox.TopicFor("payment.captured.v1"), 0, 0, "operator-1", "kafka replay test")
+	if err != nil {
+		t.Fatalf("ReplayKafka() unexpected error = %v", err)
+	}
+	if replayReport.Scanned != 1 {
+		t.Fatalf("kafka replay scanned = %d, want 1", replayReport.Scanned)
+	}
+	if got := scalarString(t, `SELECT status FROM payment_projection WHERE tenant_id = $1 AND payment_id = $2`, tenantID, payment.ID); got != "CAPTURED" {
+		t.Fatalf("projection after kafka replay = %s, want CAPTURED", got)
+	}
+	if got := scalarInt(t, `SELECT count(*) FROM identity_audit_records WHERE tenant_id = $1 AND action = 'events.replay' AND resource_type = 'kafka' AND actor = 'operator-1'`, tenantID); got != 1 {
+		t.Fatalf("kafka replay audit records = %d, want 1", got)
 	}
 }

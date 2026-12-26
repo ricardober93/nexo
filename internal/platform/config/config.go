@@ -45,6 +45,7 @@ type Config struct {
 	ReconciliationInterval  time.Duration
 	ReconciliationBatchSize int
 	KafkaBrokers            []string
+	EventConsumers          []string
 	OutboxRelayInterval     time.Duration
 	OutboxRelayBatchSize    int
 	OutboxRelayBaseBackoff  time.Duration
@@ -87,6 +88,7 @@ func FromEnv() (Config, error) {
 		RecoveryRetryDelay:      5 * time.Second,
 		ReconciliationInterval:  1 * time.Second,
 		ReconciliationBatchSize: 10,
+		EventConsumers:          []string{"payment-projection", "webhook-dispatcher"},
 		OutboxRelayInterval:     1 * time.Second,
 		OutboxRelayBatchSize:    50,
 		OutboxRelayBaseBackoff:  1 * time.Second,
@@ -132,6 +134,14 @@ func FromEnv() (Config, error) {
 		for _, broker := range strings.Split(raw, ",") {
 			if trimmed := strings.TrimSpace(broker); trimmed != "" {
 				cfg.KafkaBrokers = append(cfg.KafkaBrokers, trimmed)
+			}
+		}
+	}
+	if raw := os.Getenv("NEXO_EVENT_CONSUMERS"); raw != "" {
+		cfg.EventConsumers = nil
+		for _, name := range strings.Split(raw, ",") {
+			if trimmed := strings.TrimSpace(name); trimmed != "" {
+				cfg.EventConsumers = append(cfg.EventConsumers, trimmed)
 			}
 		}
 	}

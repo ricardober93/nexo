@@ -115,6 +115,7 @@ services:
       NEXO_AUTO_MIGRATE: "false"
       NEXO_DEFAULT_PROVIDER_ID: "alpha-pay"
       NEXO_KAFKA_BROKERS: "kafka:9092"
+      NEXO_EVENT_CONSUMERS: "payment-projection,webhook-dispatcher"
       NEXO_OUTBOX_RELAY_INTERVAL_MS: "500"
       NEXO_PROVIDERS: >-
         [{"id":"alpha-pay","base_url":"http://provider-alpha:8081","timeout_ms":5000,"capabilities":{"currencies":["EUR","USD"],"operations":["AUTHORIZE","CAPTURE","CANCEL","REFUND"],"min_amount_minor":1,"max_amount_minor":1000000000000}},

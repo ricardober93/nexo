@@ -5,6 +5,7 @@ RUN go mod download
 COPY . .
 RUN CGO_ENABLED=0 go build -o /out/nexo-api ./cmd/api \
  && CGO_ENABLED=0 go build -o /out/nexo-worker ./cmd/worker \
+ && CGO_ENABLED=0 go build -o /out/nexo ./cmd/nexo \
  && CGO_ENABLED=0 go build -o /out/nexo-provider-simulator ./cmd/provider-simulator
 
 FROM alpine:3.20

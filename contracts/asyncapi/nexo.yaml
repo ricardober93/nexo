@@ -43,12 +43,32 @@ channels:
     messages:
       PaymentPartiallyRefunded:
         $ref: '#/components/messages/PaymentPartiallyRefunded'
+  deadLetter:
+    address: nexo.dlq.v1
+    messages:
+      DeadLetter:
+        $ref: '#/components/messages/DeadLetter'
 operations:
   publishPaymentEvents:
     action: send
     channel:
       $ref: '#/channels/paymentCaptured'
     summary: Relay de eventos de pagos desde platform_outbox
+  consumePaymentProjection:
+    action: receive
+    channel:
+      $ref: '#/channels/paymentCaptured'
+    summary: Consumidor payment-projection con inbox deduplicado
+  consumeWebhookDispatcher:
+    action: receive
+    channel:
+      $ref: '#/channels/paymentCaptured'
+    summary: Consumidor webhook-dispatcher que crea entregas PENDING
+  consumeDeadLetter:
+    action: receive
+    channel:
+      $ref: '#/channels/deadLetter'
+    summary: Consumidor de mensajes muertos para reimpulso auditado
 components:
   messages:
     PaymentAuthorized:
@@ -81,6 +101,11 @@ components:
       title: Reembolso parcial liquidado
       payload:
         $ref: '#/components/schemas/RefundEvent'
+    DeadLetter:
+      name: nexo.dlq.v1
+      title: Evento enviado a la cola de mensajes muertos
+      payload:
+        $ref: '#/components/schemas/DeadLetterEvent'
   schemas:
     Money:
       type: object
@@ -155,3 +180,23 @@ components:
           type: string
         provider_reference:
           type: string
+    DeadLetterEvent:
+      type: object
+      additionalProperties: false
+      required: [dlq_id, tenant_id, consumer, event_id, topic, reason, attempts]
+      properties:
+        dlq_id:
+          type: string
+        tenant_id:
+          type: string
+        consumer:
+          type: string
+        event_id:
+          type: string
+        topic:
+          type: string
+        reason:
+          type: string
+        attempts:
+          type: integer
+          minimum: 0

@@ -15,7 +15,7 @@ implemented_by:
     name: "DeepSeek V4.1 Flash"
     version: "1214"
     reasoning_effort: "high"
-last_implementation_at: "2026-12-26T01:09:57Z"
+last_implementation_at: "2026-12-26T01:19:47Z"
 ---
 
 # Arquitectura dirigida por eventos
@@ -108,16 +108,16 @@ func (c *Consumer) Consume(ctx context.Context, topic string, handler Handler) e
 
 - `tests/integration/inbox_consumers_test.go`: un evento duplicado se ignora y no repite efectos; un fallo despues de aplicar efectos y antes del commit se reprocesa una sola vez; un consumidor que siempre falla agota reintentos y envia a la DLQ sin bloquear el resto; el reimpulso desde la DLQ se procesa una vez y queda auditado; un replay de eventos ya procesados no duplica efectos y queda auditado.
 
-- [ ] Implementar `platform_inbox` y el consumidor con deduplicacion atomica y reintentos acotados.
-- [ ] Implementar el despachador de webhooks como consumidor de eventos de pagos y la proyeccion de pagos por estado.
-- [ ] Implementar la politica de reintentos, el envio a DLQ y el comando de reimpulso.
-- [ ] Implementar el comando de replay auditado desde el outbox y desde Kafka.
-- [ ] Anadir la configuracion de consumidores y DLQ a `compose.yaml` y a los contratos AsyncAPI.
-- [ ] Escribir las pruebas de integracion de duplicados, fallo antes del commit, DLQ, reimpulso y replay con Testcontainers.
-- [ ] Verificar typecheck, lint y todas las suites de pruebas con los comandos de verificacion del proyecto, y comprobar el comportamiento de la fase en la app en ejecucion. Corregir los problemas si los hay.
+- [x] Implementar `platform_inbox` y el consumidor con deduplicacion atomica y reintentos acotados.
+- [x] Implementar el despachador de webhooks como consumidor de eventos de pagos y la proyeccion de pagos por estado.
+- [x] Implementar la politica de reintentos, el envio a DLQ y el comando de reimpulso.
+- [x] Implementar el comando de replay auditado desde el outbox y desde Kafka.
+- [x] Anadir la configuracion de consumidores y DLQ a `compose.yaml` y a los contratos AsyncAPI.
+- [x] Escribir las pruebas de integracion de duplicados, fallo antes del commit, DLQ, reimpulso y replay con Testcontainers.
+- [x] Verificar typecheck, lint y todas las suites de pruebas con los comandos de verificacion del proyecto, y comprobar el comportamiento de la fase en la app en ejecucion. Corregir los problemas si los hay.
 
 ## Next step
 
-Run `/openspec-apply-change` to implement the next phase: Phase 2 (Inbox, consumidores, replay y DLQ).
+All phases are implemented. Review the change and archive it with `/opsx-archive` (or `/openspec-archive-change`).
 
 Si Kafka se toma un cafe, el outbox guarda la cola y nadie pierde su evento. 🐢 💨

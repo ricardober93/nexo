@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	"github.com/ricardober93/nexo/internal/platform/config"
 	"github.com/ricardober93/nexo/internal/platform/httpserver"
 	"github.com/ricardober93/nexo/internal/platform/idgen"
+	"github.com/ricardober93/nexo/internal/platform/inbox"
 	"github.com/ricardober93/nexo/internal/platform/outbox"
 	"github.com/ricardober93/nexo/internal/platform/postgres"
 	"github.com/ricardober93/nexo/internal/providers"
@@ -163,6 +165,7 @@ func run() error {
 
 	var kafkaBroker *outbox.KafkaBroker
 	var relay *outbox.Relay
+	var kafkaRunners []*inbox.KafkaRunner
 	if len(cfg.KafkaBrokers) > 0 {
 		kafkaBroker = outbox.NewKafkaBroker(cfg.KafkaBrokers)
 		relay, err = outbox.NewRelay(pool, kafkaBroker,
@@ -172,6 +175,38 @@ func run() error {
 		)
 		if err != nil {
 			return err
+		}
+		operator, operatorErr := inbox.NewOperator(pool, inbox.NewIdentityAuditRecorder(identitypostgres.NewAuditRecorder(pool)), 3, 100*time.Millisecond)
+		if operatorErr != nil {
+			return operatorErr
+		}
+		topics := []string{
+			outbox.TopicFor("payment.authorized.v1"),
+			outbox.TopicFor("payment.captured.v1"),
+			outbox.TopicFor("payment.failed.v1"),
+			outbox.TopicFor("payment.canceled.v1"),
+			outbox.TopicFor("payment.refunded.v1"),
+			outbox.TopicFor("payment.partially_refunded.v1"),
+		}
+		for _, name := range cfg.EventConsumers {
+			var handler inbox.Handler
+			switch name {
+			case "payment-projection":
+				handler = inbox.NewPaymentProjectionHandler(pool)
+			case "webhook-dispatcher":
+				handler = inbox.NewWebhookDispatcherHandler(pool)
+			default:
+				return fmt.Errorf("unknown event consumer %q", name)
+			}
+			if err := operator.RegisterConsumer(name, handler); err != nil {
+				return err
+			}
+			consumer, _ := operator.Consumer(name)
+			runner, runnerErr := inbox.NewKafkaRunner(cfg.KafkaBrokers, "nexo-"+name, topics, consumer, handler)
+			if runnerErr != nil {
+				return runnerErr
+			}
+			kafkaRunners = append(kafkaRunners, runner)
 		}
 	}
 
@@ -215,6 +250,25 @@ func run() error {
 	} else {
 		close(relayDone)
 	}
+	consumersDone := make(chan struct{})
+	if len(kafkaRunners) > 0 {
+		go func() {
+			defer close(consumersDone)
+			var wg sync.WaitGroup
+			for _, runner := range kafkaRunners {
+				wg.Add(1)
+				go func(runner *inbox.KafkaRunner) {
+					defer wg.Done()
+					if err := runner.Run(runCtx); err != nil {
+						logger.Error("event_consumer_failed", "error", err)
+					}
+				}(runner)
+			}
+			wg.Wait()
+		}()
+	} else {
+		close(consumersDone)
+	}
 
 	<-ctx.Done()
 	logger.Info("worker_stopping", "timeout_ms", cfg.ShutdownTimeout.Milliseconds())
@@ -231,6 +285,12 @@ func run() error {
 	case <-shutdownCtx.Done():
 		cancelRun()
 		<-relayDone
+	}
+	select {
+	case <-consumersDone:
+	case <-shutdownCtx.Done():
+		cancelRun()
+		<-consumersDone
 	}
 	if kafkaBroker != nil {
 		_ = kafkaBroker.Close()
