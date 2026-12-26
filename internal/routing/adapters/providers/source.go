@@ -64,7 +64,15 @@ func (s *Source) Snapshot(ctx context.Context, _ string, _ []string) ([]domain.C
 				candidate.MetricsDefaulted = false
 			}
 			candidate.CircuitOpen = observed.CircuitOpen
+			candidate.CircuitState = observed.CircuitState
 			candidate.Healthy = !observed.CircuitOpen
+		}
+		if candidate.CircuitState == "" {
+			if candidate.CircuitOpen {
+				candidate.CircuitState = "OPEN"
+			} else {
+				candidate.CircuitState = "CLOSED"
+			}
 		}
 		out = append(out, candidate)
 	}
@@ -80,7 +88,7 @@ func (s StaticSource) Snapshot(_ context.Context, _ string, _ []string) ([]domai
 		ProviderID: s.ProviderID, Currencies: []string{"EUR", "USD"},
 		Operations:     []string{providers.OperationAuthorize, providers.OperationCapture, providers.OperationCancel, providers.OperationRefund},
 		MinAmountMinor: 1, MaxAmountMinor: 1_000_000_000_000, Healthy: true, SuccessRate: 1,
-		MetricsDefaulted: true,
+		CircuitState: "CLOSED", MetricsDefaulted: true,
 	}}, nil
 }
 

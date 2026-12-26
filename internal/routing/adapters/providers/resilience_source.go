@@ -8,6 +8,7 @@ type Metrics struct {
 	LatencyP95Ms int
 	HasTraffic   bool
 	CircuitOpen  bool
+	CircuitState string
 }
 
 // GuardMetrics adapts a resilience Guard snapshot to the routing health port.
@@ -26,5 +27,6 @@ func (g GuardMetrics) Metrics(providerID string) Metrics {
 		LatencyP95Ms: health.LatencyP95Ms,
 		HasTraffic:   health.HasTraffic,
 		CircuitOpen:  health.State == resilience.StateOpen,
+		CircuitState: health.State,
 	}
 }

@@ -61,28 +61,45 @@ jobs:
         working-directory: web
         run: npx playwright install --with-deps chromium
 
-      - name: Build API
-        run: go build -o /tmp/nexo-api ./cmd/api
-
-      - name: Start API for E2E
+      - name: Build E2E binaries
         run: |
-          NEXO_DATABASE_URL="postgres://nexo:nexo@localhost:5432/nexo?sslmode=disable" \
-          NEXO_HTTP_ADDR="127.0.0.1:18090" \
-          NEXO_AUTO_MIGRATE="true" \
-          NEXO_AUTH_DEV_MODE="true" \
-          NEXO_STUB_AUTHORIZE_OUTCOME="UNKNOWN" \
-          NEXO_LOG_LEVEL="error" \
-          /tmp/nexo-api > /tmp/nexo-api.log 2>&1 &
+          go build -o /tmp/nexo-api ./cmd/api
+          go build -o /tmp/nexo-worker ./cmd/worker
+          go build -o /tmp/nexo-provider-simulator ./cmd/provider-simulator
+
+      - name: Start simulator, API and worker for E2E
+        run: |
+          export NEXO_DATABASE_URL="postgres://nexo:nexo@localhost:5432/nexo?sslmode=disable"
+          export NEXO_PROVIDERS='[{"id":"alpha-pay","base_url":"http://127.0.0.1:18181","timeout_ms":5000,"capabilities":{"currencies":["EUR","USD"],"operations":["AUTHORIZE","CAPTURE","CANCEL","REFUND"],"min_amount_minor":1,"max_amount_minor":1000000000000}}]'
+          export NEXO_DEFAULT_PROVIDER_ID="alpha-pay"
+          export NEXO_LOG_LEVEL="error"
+
+          NEXO_SIMULATOR_ADDR="127.0.0.1:18181" NEXO_SIMULATOR_AUTO_MIGRATE="true" \
+            /tmp/nexo-provider-simulator > /tmp/nexo-simulator.log 2>&1 &
           for i in $(seq 1 60); do
-            if curl -fsS http://127.0.0.1:18090/readyz > /dev/null; then
-              exit 0
+            if curl -fsS http://127.0.0.1:18181/readyz > /dev/null; then
+              break
             fi
             sleep 1
           done
-          cat /tmp/nexo-api.log
-          exit 1
+
+          NEXO_HTTP_ADDR="127.0.0.1:18090" NEXO_AUTO_MIGRATE="false" \
+            NEXO_AUTH_DEV_MODE="true" NEXO_PROVIDER_RETRY_MAX_ATTEMPTS="1" \
+            /tmp/nexo-api > /tmp/nexo-api.log 2>&1 &
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:18090/readyz > /dev/null; then
+              break
+            fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:18090/readyz > /dev/null
+
+          NEXO_AUTO_MIGRATE="false" NEXO_RECONCILIATION_INTERVAL_MS="100" \
+            NEXO_RECOVERY_INTERVAL_MS="600000" NEXO_OUTBOX_RELAY_INTERVAL_MS="600000" \
+            /tmp/nexo-worker > /tmp/nexo-worker.log 2>&1 &
 
       - name: Dashboard E2E tests
         env:
           E2E_API_PROXY_TARGET: http://127.0.0.1:18090
+          E2E_SIMULATOR_URL: http://127.0.0.1:18181
         run: npm run test:e2e --prefix web

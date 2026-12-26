@@ -5,10 +5,23 @@ type ApiPaymentAttempt = components["schemas"]["PaymentAttempt"];
 type ApiStatusTransition = components["schemas"]["StatusTransition"];
 type ApiProviderOperation = components["schemas"]["ProviderOperation"];
 type ApiLedgerEntry = components["schemas"]["LedgerEntry"];
-type ApiWebhookDelivery = components["schemas"]["WebhookDelivery"];
+type ApiLedgerEntriesPage = components["schemas"]["LedgerEntriesPage"];
 type ApiRoutingDecision = components["schemas"]["RoutingDecision"];
 type ApiPaymentTimeline = components["schemas"]["PaymentTimeline"];
 type ApiPaymentsPage = components["schemas"]["PaymentsPage"];
+type ApiReconciliationRun = components["schemas"]["ReconciliationRun"];
+type ApiReconciliationDiscrepancy =
+  components["schemas"]["ReconciliationDiscrepancy"];
+type ApiReconciliationRunsPage =
+  components["schemas"]["ReconciliationRunsPage"];
+type ApiReconciliationDiscrepanciesPage =
+  components["schemas"]["ReconciliationDiscrepanciesPage"];
+type ApiProviderHealth = components["schemas"]["ProviderHealth"];
+type ApiRiskPolicy = components["schemas"]["RiskPolicy"];
+type ApiRiskRule = components["schemas"]["RiskRule"];
+type ApiWebhookDelivery = components["schemas"]["WebhookDelivery"];
+type ApiWebhookDeliveriesPage =
+  components["schemas"]["WebhookDeliveriesPage"];
 
 export type PaymentStatus = components["schemas"]["PaymentStatus"];
 
@@ -131,6 +144,69 @@ export interface PaymentFilters {
 export interface PaymentsPage {
   items: Payment[];
   nextCursor?: string;
+}
+
+export interface Page<T> {
+  items: T[];
+  nextCursor?: string;
+}
+
+export interface ReconciliationRun {
+  id: string;
+  providerId: string;
+  periodStart: string;
+  periodEnd: string;
+  status: string;
+  checked: number;
+  matched: number;
+  discrepancyCount: number;
+  error?: string;
+  createdAt: string;
+  startedAt?: string;
+  finishedAt?: string;
+}
+
+export interface ReconciliationDiscrepancy {
+  id: string;
+  runId: string;
+  providerId: string;
+  paymentId?: string;
+  externalRef: string;
+  internalRef: string;
+  type: string;
+  status: string;
+  resolution?: string;
+  resolvedBy?: string;
+  reason?: string;
+  createdAt: string;
+  resolvedAt?: string;
+}
+
+export interface ProviderHealth {
+  providerId: string;
+  healthy: boolean;
+  breakerState: string;
+  reason: string;
+  successRate: number;
+  latencyP95Ms: number;
+  metricsDefaulted?: boolean;
+}
+
+export interface RiskRule {
+  id: string;
+  type: string;
+  threshold?: number;
+  windowSeconds?: number;
+  merchantId?: string;
+}
+
+export interface RiskPolicy {
+  id: string;
+  version: number;
+  status: string;
+  rules: RiskRule[];
+  createdAt: string;
+  activatedAt?: string;
 }
 
 export interface ApiProblem {
@@ -288,6 +364,76 @@ function toTimeline(timeline: ApiPaymentTimeline): PaymentTimeline {
   };
 }
 
+function toReconciliationRun(run: ApiReconciliationRun): ReconciliationRun {
+  return {
+    id: run.id,
+    providerId: run.provider_id,
+    periodStart: run.period_start,
+    periodEnd: run.period_end,
+    status: run.status,
+    checked: run.checked,
+    matched: run.matched,
+    discrepancyCount: run.discrepancy_count,
+    error: run.error,
+    createdAt: run.created_at,
+    startedAt: run.started_at,
+    finishedAt: run.finished_at,
+  };
+}
+
+function toDiscrepancy(
+  item: ApiReconciliationDiscrepancy,
+): ReconciliationDiscrepancy {
+  return {
+    id: item.id,
+    runId: item.run_id,
+    providerId: item.provider_id,
+    paymentId: item.payment_id,
+    externalRef: item.external_ref,
+    internalRef: item.internal_ref,
+    type: item.type,
+    status: item.status,
+    resolution: item.resolution,
+    resolvedBy: item.resolved_by,
+    reason: item.reason,
+    createdAt: item.created_at,
+    resolvedAt: item.resolved_at,
+  };
+}
+
+function toProviderHealth(item: ApiProviderHealth): ProviderHealth {
+  return {
+    providerId: item.provider_id,
+    healthy: item.healthy,
+    breakerState: item.breaker_state,
+    reason: item.reason,
+    successRate: item.success_rate,
+    latencyP95Ms: item.latency_p95_ms,
+    metricsDefaulted: item.metrics_defaulted,
+  };
+}
+
+function toRiskRule(rule: ApiRiskRule): RiskRule {
+  return {
+    id: rule.id,
+    type: rule.type,
+    threshold: rule.threshold,
+    windowSeconds: rule.window_seconds,
+    merchantId: rule.merchant_id,
+  };
+}
+
+function toRiskPolicy(policy: ApiRiskPolicy): RiskPolicy {
+  return {
+    id: policy.id,
+    version: policy.version,
+    status: policy.status,
+    rules: policy.rules.map(toRiskRule),
+    createdAt: policy.created_at,
+    activatedAt: policy.activated_at,
+  };
+}
+
 function parseRetryAfter(value: string | null): number | undefined {
   if (!value) {
     return undefined;
@@ -350,6 +496,200 @@ export class ApiClient {
       `/v1/payments/${encodeURIComponent(id)}/timeline`,
     );
     return toTimeline(timeline);
+  }
+
+  async listLedgerEntries(
+    query: {
+      paymentId?: string;
+      accountId?: string;
+      cursor?: string;
+      limit?: number;
+    } = {},
+  ): Promise<Page<LedgerEntry>> {
+    const params = new URLSearchParams();
+    if (query.paymentId) {
+      params.set("payment_id", query.paymentId);
+    }
+    if (query.accountId) {
+      params.set("account_id", query.accountId);
+    }
+    if (query.cursor) {
+      params.set("cursor", query.cursor);
+    }
+    params.set("limit", String(query.limit ?? 20));
+    const page = await this.request<ApiLedgerEntriesPage>(
+      `/v1/ledger/entries?${params.toString()}`,
+    );
+    return {
+      items: page.data.map(toLedgerEntry),
+      nextCursor: page.next_cursor,
+    };
+  }
+
+  async listReconciliationRuns(
+    query: {
+      providerId?: string;
+      status?: string;
+      cursor?: string;
+      limit?: number;
+    } = {},
+  ): Promise<Page<ReconciliationRun>> {
+    const params = new URLSearchParams();
+    if (query.providerId) {
+      params.set("provider_id", query.providerId);
+    }
+    if (query.status) {
+      params.set("status", query.status);
+    }
+    if (query.cursor) {
+      params.set("cursor", query.cursor);
+    }
+    params.set("limit", String(query.limit ?? 20));
+    const page = await this.request<ApiReconciliationRunsPage>(
+      `/v1/reconciliation/runs?${params.toString()}`,
+    );
+    return {
+      items: page.data.map(toReconciliationRun),
+      nextCursor: page.next_cursor,
+    };
+  }
+
+  async getReconciliationRun(id: string): Promise<ReconciliationRun> {
+    const run = await this.request<ApiReconciliationRun>(
+      `/v1/reconciliation/runs/${encodeURIComponent(id)}`,
+    );
+    return toReconciliationRun(run);
+  }
+
+  async listDiscrepancies(
+    query: {
+      runId?: string;
+      providerId?: string;
+      type?: string;
+      status?: string;
+      cursor?: string;
+      limit?: number;
+    } = {},
+  ): Promise<Page<ReconciliationDiscrepancy>> {
+    const params = new URLSearchParams();
+    if (query.runId) {
+      params.set("run_id", query.runId);
+    }
+    if (query.providerId) {
+      params.set("provider_id", query.providerId);
+    }
+    if (query.type) {
+      params.set("type", query.type);
+    }
+    if (query.status) {
+      params.set("status", query.status);
+    }
+    if (query.cursor) {
+      params.set("cursor", query.cursor);
+    }
+    params.set("limit", String(query.limit ?? 20));
+    const page = await this.request<ApiReconciliationDiscrepanciesPage>(
+      `/v1/reconciliation/discrepancies?${params.toString()}`,
+    );
+    return {
+      items: page.data.map(toDiscrepancy),
+      nextCursor: page.next_cursor,
+    };
+  }
+
+  async resolveDiscrepancy(
+    id: string,
+    input: { resolution?: string; reason: string },
+  ): Promise<ReconciliationDiscrepancy> {
+    const item = await this.request<ApiReconciliationDiscrepancy>(
+      `/v1/reconciliation/discrepancies/${encodeURIComponent(id)}/resolve`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          resolution: input.resolution || "MANUAL",
+          reason: input.reason,
+        }),
+      },
+    );
+    return toDiscrepancy(item);
+  }
+
+  async listProvidersHealth(): Promise<ProviderHealth[]> {
+    const items = await this.request<ApiProviderHealth[]>(
+      "/v1/providers/health",
+    );
+    return items.map(toProviderHealth);
+  }
+
+  async listWebhookDeliveries(
+    query: {
+      endpointId?: string;
+      status?: string;
+      cursor?: string;
+      limit?: number;
+    } = {},
+  ): Promise<Page<WebhookDelivery>> {
+    const params = new URLSearchParams();
+    if (query.endpointId) {
+      params.set("endpoint_id", query.endpointId);
+    }
+    if (query.status) {
+      params.set("status", query.status);
+    }
+    if (query.cursor) {
+      params.set("cursor", query.cursor);
+    }
+    params.set("limit", String(query.limit ?? 20));
+    const page = await this.request<ApiWebhookDeliveriesPage>(
+      `/v1/webhooks/deliveries?${params.toString()}`,
+    );
+    return {
+      items: page.data.map(toWebhookDelivery),
+      nextCursor: page.next_cursor,
+    };
+  }
+
+  async replayWebhookDelivery(
+    id: string,
+    reason: string,
+  ): Promise<WebhookDelivery> {
+    const delivery = await this.request<ApiWebhookDelivery>(
+      `/v1/webhooks/deliveries/${encodeURIComponent(id)}/replay`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason }),
+      },
+    );
+    return toWebhookDelivery(delivery);
+  }
+
+  async listRiskPolicies(status?: string): Promise<RiskPolicy[]> {
+    const params = new URLSearchParams();
+    if (status) {
+      params.set("status", status);
+    }
+    const query = params.toString();
+    const payload = await this.request<{ data: ApiRiskPolicy[] }>(
+      `/v1/risk/policies${query ? `?${query}` : ""}`,
+    );
+    return payload.data.map(toRiskPolicy);
+  }
+
+  async reviewRisk(
+    paymentId: string,
+    input: { decision: "APPROVE" | "REJECT"; reason: string },
+  ): Promise<Payment> {
+    const payment = await this.request<ApiPayment>(
+      `/v1/payments/${encodeURIComponent(paymentId)}/risk-review`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(input),
+      },
+    );
+    return toPayment(payment);
   }
 
   private async request<T>(path: string, init?: RequestInit): Promise<T> {

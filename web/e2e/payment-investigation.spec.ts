@@ -1,11 +1,14 @@
 import { expect, request, test } from "@playwright/test";
 
 const apiUrl = process.env.E2E_API_PROXY_TARGET ?? "http://127.0.0.1:18090";
+const simulatorUrl =
+  process.env.E2E_SIMULATOR_URL ?? "http://127.0.0.1:18181";
 
 test("a viewer investigates an UNKNOWN payment without actions", async ({
   page,
 }) => {
   const api = await request.newContext({ baseURL: apiUrl });
+  const simulator = await request.newContext({ baseURL: simulatorUrl });
   try {
     const tokenResp = await api.post("/_dev/tokens", {
       data: {
@@ -18,6 +21,12 @@ test("a viewer investigates an UNKNOWN payment without actions", async ({
     const { token } = (await tokenResp.json()) as { token: string };
     const auth = { Authorization: `Bearer ${token}` };
     const suffix = Date.now();
+
+    const faultResp = await simulator.post("/_simulator/alpha-pay/faults", {
+      data: { operation: "AUTHORIZE", mode: "DROP_RESPONSE", remaining: 1 },
+    });
+    expect(faultResp.ok()).toBeTruthy();
+
     const createResp = await api.post("/v1/payments", {
       headers: { ...auth, "Idempotency-Key": `e2e-create-${suffix}` },
       data: {
@@ -34,10 +43,7 @@ test("a viewer investigates an UNKNOWN payment without actions", async ({
         headers: { ...auth, "Idempotency-Key": `e2e-auth-${suffix}` },
       },
     );
-    expect(
-      authorizeResp.status(),
-      "the E2E API must run with NEXO_STUB_AUTHORIZE_OUTCOME=UNKNOWN",
-    ).toBe(202);
+    expect(authorizeResp.status()).toBe(202);
     const authorized = (await authorizeResp.json()) as { status: string };
     expect(authorized.status).toBe("UNKNOWN");
 
@@ -73,6 +79,8 @@ test("a viewer investigates an UNKNOWN payment without actions", async ({
       page.getByRole("button", { name: /capturar|reembolsar|resolver/i }),
     ).toHaveCount(0);
   } finally {
+    await simulator.delete("/_simulator/alpha-pay/faults/AUTHORIZE");
+    await simulator.dispose();
     await api.dispose();
   }
 });

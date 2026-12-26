@@ -30,12 +30,18 @@ Los roles se leen del JWT solo para la interfaz; el servidor siempre vuelve a au
 
 ## Pruebas end-to-end
 
-`npm run test:e2e --prefix web` ejecuta Playwright contra un Vite de prueba en el puerto `4173` y la API indicada por `E2E_API_PROXY_TARGET` (por defecto `http://127.0.0.1:18090`). La API debe usar el emisor de desarrollo (`NEXO_AUTH_DEV_MODE=true`), migrar la base de datos y arrancar con `NEXO_STUB_AUTHORIZE_OUTCOME=UNKNOWN` para que el pago de prueba quede en estado `UNKNOWN`.
+`npm run test:e2e --prefix web` ejecuta Playwright contra un Vite de prueba en el puerto `4173`, la API indicada por `E2E_API_PROXY_TARGET` (por defecto `http://127.0.0.1:18090`) y el simulador de proveedores indicado por `E2E_SIMULATOR_URL` (por defecto `http://127.0.0.1:18181`). El entorno E2E requiere:
+
+- PostgreSQL migrado con el tenant `ten_dev` y el comercio `mer_dev`.
+- Simulador de proveedores con `alpha-pay` (`NEXO_SIMULATOR_ADDR=127.0.0.1:18181`).
+- API con `NEXO_AUTH_DEV_MODE=true`, `NEXO_PROVIDERS` apuntando a `alpha-pay` en el simulador y `NEXO_DEFAULT_PROVIDER_ID=alpha-pay`. El spec que abre el circuit breaker se ejecuta al final porque el breaker abierto excluye al proveedor durante la vida del proceso.
+- Worker con la misma configuracion de proveedores y `NEXO_RECONCILIATION_INTERVAL_MS=100` para ejecutar los runs de conciliacion.
 
 ```bash
-E2E_API_PROXY_TARGET=http://127.0.0.1:18090 \
+E2E_API_PROXY_TARGET=http://127.0.0.1:18095 \
+E2E_SIMULATOR_URL=http://127.0.0.1:18181 \
 PLAYWRIGHT_CHANNEL=chrome \
 npm run test:e2e --prefix web
 ```
 
-En CI se instala Chromium con `npx --prefix web playwright install --with-deps chromium` y no se define `PLAYWRIGHT_CHANNEL`.
+En CI se instala Chromium con `npx playwright install --with-deps chromium` y no se define `PLAYWRIGHT_CHANNEL`.

@@ -311,13 +311,22 @@ func run() error {
 		defer ticker.Stop()
 		reconciliationTicker := time.NewTicker(cfg.ReconciliationInterval)
 		defer reconciliationTicker.Stop()
+		// Reconciliation runs before ResolveUnknown so a discrepancy resolved
+		// from statements is not raced by the provider-status resolver;
+		// ResolveUnknown then reconciles any stale 202 response left by that
+		// path. The reconciliation ticker lets pending runs advance without
+		// running provider-status recovery on every tick.
+		runReconciliation(runCtx, reconciliationService, logger, cfg.ReconciliationBatchSize, cfg.WorkersMaxGoroutines)
+		runRecovery(runCtx, recovery, metrics, logger, cfg.RecoveryBatchSize, cfg.WorkersMaxGoroutines)
 		for {
-			runRecovery(runCtx, recovery, reconciliationService, metrics, logger, cfg.RecoveryBatchSize, cfg.ReconciliationBatchSize, cfg.WorkersMaxGoroutines)
 			select {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
+				runReconciliation(runCtx, reconciliationService, logger, cfg.ReconciliationBatchSize, cfg.WorkersMaxGoroutines)
+				runRecovery(runCtx, recovery, metrics, logger, cfg.RecoveryBatchSize, cfg.WorkersMaxGoroutines)
 			case <-reconciliationTicker.C:
+				runReconciliation(runCtx, reconciliationService, logger, cfg.ReconciliationBatchSize, cfg.WorkersMaxGoroutines)
 			}
 		}
 	}()
@@ -394,17 +403,51 @@ func run() error {
 	return nil
 }
 
+func runReconciliation(
+	ctx context.Context,
+	reconciliation *reconciliationapplication.ReconciliationService,
+	logger interface {
+		Info(msg string, args ...any)
+		Error(msg string, args ...any)
+	},
+	reconciliationBatchSize int,
+	maxGoroutines int,
+) {
+	if maxGoroutines <= 0 {
+		maxGoroutines = 4
+	}
+	sem := make(chan struct{}, maxGoroutines)
+	select {
+	case sem <- struct{}{}:
+	case <-ctx.Done():
+		return
+	}
+	defer func() { <-sem }()
+	report, err := reconciliation.ExecutePending(ctx, reconciliationBatchSize)
+	if err != nil {
+		if ctx.Err() == nil {
+			logger.Error("reconciliation_failed", "error", err)
+		}
+		return
+	}
+	if report.Scanned > 0 {
+		logger.Info("reconciliation_run",
+			"scanned", report.Scanned,
+			"completed", report.Completed,
+			"failed", report.Failed,
+		)
+	}
+}
+
 func runRecovery(
 	ctx context.Context,
 	recovery *application.RecoveryService,
-	reconciliation *reconciliationapplication.ReconciliationService,
 	metrics *application.IdempotencyMetrics,
 	logger interface {
 		Info(msg string, args ...any)
 		Error(msg string, args ...any)
 	},
 	batchSize int,
-	reconciliationBatchSize int,
 	maxGoroutines int,
 ) {
 	if maxGoroutines <= 0 {
@@ -459,9 +502,8 @@ func runRecovery(
 		}
 	}
 	// Pending idempotency keys and refunds are independent and run bounded by
-	// maxGoroutines. Reconciliation runs before ResolveUnknown so a discrepancy
-	// resolved from statements is not raced by the provider-status resolver;
-	// ResolveUnknown then reconciles any stale 202 response left by that path.
+	// maxGoroutines. Reconciliation runs on its own ticker; ResolveUnknown
+	// reconciles any stale 202 response left by provider-status resolution.
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
@@ -474,22 +516,6 @@ func runRecovery(
 	}()
 	wg.Wait()
 
-	runBounded(func() {
-		report, err := reconciliation.ExecutePending(ctx, reconciliationBatchSize)
-		if err != nil {
-			if ctx.Err() == nil {
-				logger.Error("reconciliation_failed", "error", err)
-			}
-			return
-		}
-		if report.Scanned > 0 {
-			logger.Info("reconciliation_run",
-				"scanned", report.Scanned,
-				"completed", report.Completed,
-				"failed", report.Failed,
-			)
-		}
-	})
 	runBounded(func() {
 		report, err := recovery.ResolveUnknown(ctx, batchSize)
 		if err != nil {

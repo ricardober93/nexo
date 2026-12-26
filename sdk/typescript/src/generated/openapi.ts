@@ -564,6 +564,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/providers/health": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Consulta la salud y el circuit breaker de los proveedores */
+        get: operations["listProvidersHealth"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/payments/{id}/routing": {
         parameters: {
             query?: never;
@@ -947,6 +964,16 @@ export interface components {
         };
         WebhookReplayRequest: {
             reason: string;
+        };
+        ProviderHealth: {
+            provider_id: string;
+            healthy: boolean;
+            /** @enum {string} */
+            breaker_state: "CLOSED" | "OPEN" | "HALF_OPEN";
+            reason: string;
+            success_rate: number;
+            latency_p95_ms: number;
+            metrics_defaulted?: boolean;
         };
         RoutingDecision: {
             operation: string;
@@ -2091,6 +2118,30 @@ export interface operations {
             401: components["responses"]["Problem"];
             403: components["responses"]["Problem"];
             404: components["responses"]["Problem"];
+            500: components["responses"]["Problem"];
+        };
+    };
+    listProvidersHealth: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Salud actual de los proveedores configurados */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProviderHealth"][];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            429: components["responses"]["TooManyRequests"];
             500: components["responses"]["Problem"];
         };
     };

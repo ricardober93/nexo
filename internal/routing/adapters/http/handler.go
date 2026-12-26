@@ -31,6 +31,7 @@ func NewHandler(service *application.RoutingService, logger *slog.Logger, author
 
 // Register adds routing routes.
 func (h *Handler) Register(r chi.Router) {
+	r.Get("/providers/health", h.providerHealth)
 	r.Get("/payments/{id}/routing", h.getRouting)
 	r.Get("/routing/policies", h.listPolicies)
 	r.Post("/routing/policies", h.createPolicy)
@@ -195,6 +196,43 @@ func (h *Handler) writeRoutingError(w http.ResponseWriter, r *http.Request, err 
 		h.logger.Error("routing_request_failed", "error", err)
 		writeProblem(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Internal error", "an unexpected error occurred")
 	}
+}
+
+type providerHealthResponse struct {
+	ProviderID       string  `json:"provider_id"`
+	Healthy          bool    `json:"healthy"`
+	BreakerState     string  `json:"breaker_state"`
+	Reason           string  `json:"reason"`
+	SuccessRate      float64 `json:"success_rate"`
+	LatencyP95Ms     int     `json:"latency_p95_ms"`
+	MetricsDefaulted bool    `json:"metrics_defaulted"`
+}
+
+func (h *Handler) providerHealth(w http.ResponseWriter, r *http.Request) {
+	principal, ok := auth.PrincipalFrom(r.Context())
+	if !ok {
+		writeProblem(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "Unauthorized", "authentication is required")
+		return
+	}
+	if err := h.authorizer.Allow(principal, string(identitydomain.ScopeRoutingRead)); err != nil {
+		writeProblem(w, r, http.StatusForbidden, "FORBIDDEN", "Forbidden", "the authenticated principal lacks the required permission")
+		return
+	}
+	health, err := h.service.ProviderHealth(r.Context(), principal.TenantID)
+	if err != nil {
+		h.writeRoutingError(w, r, err)
+		return
+	}
+	data := make([]providerHealthResponse, 0, len(health))
+	for _, item := range health {
+		data = append(data, providerHealthResponse{
+			ProviderID: item.ProviderID, Healthy: item.Healthy, BreakerState: item.BreakerState,
+			Reason: item.Reason, SuccessRate: item.SuccessRate, LatencyP95Ms: item.LatencyP95Ms,
+			MetricsDefaulted: item.MetricsDefaulted,
+		})
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(data)
 }
 
 func (h *Handler) getRouting(w http.ResponseWriter, r *http.Request) {

@@ -1183,6 +1183,30 @@ paths:
           $ref: '#/components/responses/Problem'
         '500':
           $ref: '#/components/responses/Problem'
+  /v1/providers/health:
+    get:
+      operationId: listProvidersHealth
+      summary: Consulta la salud y el circuit breaker de los proveedores
+      security:
+        - bearerAuth: []
+        - apiKeyAuth: []
+      responses:
+        '200':
+          description: Salud actual de los proveedores configurados
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ProviderHealth'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/Problem'
   /v1/payments/{id}/routing:
     get:
       operationId: getPaymentRouting
@@ -2149,6 +2173,29 @@ components:
         reason:
           type: string
           minLength: 1
+    ProviderHealth:
+      type: object
+      additionalProperties: false
+      required: [provider_id, healthy, breaker_state, reason, success_rate, latency_p95_ms]
+      properties:
+        provider_id:
+          type: string
+        healthy:
+          type: boolean
+        breaker_state:
+          type: string
+          enum: [CLOSED, OPEN, HALF_OPEN]
+        reason:
+          type: string
+        success_rate:
+          type: number
+          minimum: 0
+          maximum: 1
+        latency_p95_ms:
+          type: integer
+          minimum: 0
+        metrics_defaulted:
+          type: boolean
     RoutingDecision:
       type: object
       additionalProperties: false

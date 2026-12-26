@@ -381,6 +381,50 @@ func (s *RoutingService) ListPolicies(ctx context.Context, tenantID, status stri
 	return out, nil
 }
 
+// ProviderHealth returns the current health snapshot of every configured
+// provider for the dashboard. It reads the same health source used by routing.
+func (s *RoutingService) ProviderHealth(ctx context.Context, tenantID string) ([]domain.ProviderHealth, error) {
+	if strings.TrimSpace(tenantID) == "" {
+		return nil, fmt.Errorf("%w: tenant is required", domain.ErrInvalidArgument)
+	}
+	candidates, err := s.health.Snapshot(ctx, tenantID, nil)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]domain.ProviderHealth, 0, len(candidates))
+	for _, candidate := range candidates {
+		state := candidate.CircuitState
+		if state == "" {
+			if candidate.CircuitOpen {
+				state = "OPEN"
+			} else {
+				state = "CLOSED"
+			}
+		}
+		reason := "Operacion normal"
+		switch state {
+		case "OPEN":
+			reason = "Circuit breaker abierto por fallos consecutivos del proveedor"
+		case "HALF_OPEN":
+			reason = "Circuit breaker en semiabierto; esperando llamadas de prueba"
+		default:
+			if !candidate.Healthy {
+				reason = "Proveedor no saludable"
+			}
+		}
+		out = append(out, domain.ProviderHealth{
+			ProviderID:       candidate.ProviderID,
+			Healthy:          candidate.Healthy,
+			BreakerState:     state,
+			Reason:           reason,
+			SuccessRate:      candidate.SuccessRate,
+			LatencyP95Ms:     candidate.LatencyP95Ms,
+			MetricsDefaulted: candidate.MetricsDefaulted,
+		})
+	}
+	return out, nil
+}
+
 // DecisionForPayment returns the recorded decision of a payment.
 func (s *RoutingService) DecisionForPayment(ctx context.Context, tenantID, paymentID string) (domain.Decision, error) {
 	if strings.TrimSpace(tenantID) == "" || strings.TrimSpace(paymentID) == "" {

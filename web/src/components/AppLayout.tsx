@@ -1,4 +1,4 @@
-import { Link, Outlet, useNavigate } from "react-router-dom";
+import { Link, NavLink, Outlet, useNavigate } from "react-router-dom";
 
 import { useAuth } from "../auth/auth-context";
 import { SandboxBanner } from "./SandboxBanner";
@@ -27,13 +27,32 @@ export function AppLayout() {
             <Link to="/payments" className="text-lg font-bold tracking-tight">
               Nexo
             </Link>
-            <nav aria-label="Navegacion principal">
-              <Link
-                to="/payments"
-                className="rounded px-2 py-1 text-sm font-medium text-slate-700 hover:bg-slate-100 hover:text-slate-950 focus:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
-              >
-                Pagos
-              </Link>
+            <nav
+              aria-label="Navegacion principal"
+              className="flex flex-wrap items-center gap-1"
+            >
+              {[
+                { to: "/payments", label: "Pagos" },
+                { to: "/ledger", label: "Ledger" },
+                { to: "/reconciliation", label: "Conciliacion" },
+                { to: "/providers", label: "Proveedores" },
+                { to: "/webhooks", label: "Webhooks" },
+                { to: "/risk", label: "Riesgo" },
+              ].map((item) => (
+                <NavLink
+                  key={item.to}
+                  to={item.to}
+                  className={({ isActive }) =>
+                    `rounded px-2 py-1 text-sm font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-slate-500 ${
+                      isActive
+                        ? "bg-slate-900 text-white"
+                        : "text-slate-700 hover:bg-slate-100 hover:text-slate-950"
+                    }`
+                  }
+                >
+                  {item.label}
+                </NavLink>
+              ))}
             </nav>
           </div>
           {session ? (

@@ -15,7 +15,7 @@ implemented_by:
     name: "DeepSeek V4.1 Flash"
     version: "1214"
     reasoning_effort: "high"
-last_implementation_at: "2026-12-26T19:49:20Z"
+last_implementation_at: "2026-12-26T20:30:04Z"
 ---
 
 # Dashboard de operaciones
@@ -97,17 +97,17 @@ Entrega las vistas de ledger, runs y discrepancias de conciliacion, salud de pro
 **Tests**
 
 - `web/src/features/actions.test.tsx`: un viewer no ve acciones de resolucion, replay ni revision de riesgo; un operator si las ve y recibe confirmacion de exito o error.
-- `web/e2e/operator-actions.spec.ts` (Playwright): un operator resuelve una discrepancia con motivo y ve la auditoria; la vista de proveedores muestra un circuit breaker abierto con su motivo; el ledger muestra postings balanceados.
+- `web/e2e/reconciliation-actions.spec.ts` (Playwright): un operator resuelve una discrepancia con motivo y ve la auditoria; la vista de proveedores muestra un circuit breaker abierto con su motivo; el ledger muestra postings balanceados. Se ejecuta despues del e2e de investigacion porque el breaker abierto excluye al proveedor durante la vida del proceso de API.
 
-- [ ] Exponer `GET /v1/providers/health` en la API y el cliente tipado correspondiente.
-- [ ] Implementar las vistas de ledger, conciliacion, proveedores, webhooks y riesgo con sus estados de carga, vacio y error.
-- [ ] Implementar `PermissionGate` y los formularios de resolucion de discrepancia, revision de riesgo y replay con motivo obligatorio.
-- [ ] Conectar las acciones con los endpoints existentes y mostrar la confirmacion y el registro de auditoria.
-- [ ] Escribir las pruebas de visibilidad por rol y los e2e de acciones de operator.
-- [ ] Verificar typecheck, lint y todas las suites de pruebas con los comandos de verificacion del proyecto, y comprobar el comportamiento de la fase en la app en ejecucion. Corregir los problemas si los hay.
+- [x] Exponer `GET /v1/providers/health` en la API y el cliente tipado correspondiente.
+- [x] Implementar las vistas de ledger, conciliacion, proveedores, webhooks y riesgo con sus estados de carga, vacio y error.
+- [x] Implementar `PermissionGate` y los formularios de resolucion de discrepancia, revision de riesgo y replay con motivo obligatorio.
+- [x] Conectar las acciones con los endpoints existentes y mostrar la confirmacion y el registro de auditoria.
+- [x] Escribir las pruebas de visibilidad por rol y los e2e de acciones de operator.
+- [x] Verificar typecheck, lint y todas las suites de pruebas con los comandos de verificacion del proyecto, y comprobar el comportamiento de la fase en la app en ejecucion. Corregir los problemas si los hay.
 
 ## Next step
 
-Implementar la Fase 2: ledger, conciliacion, proveedores, webhooks y riesgo con acciones por rol.
+Fase 2 completada y verificada. Pendiente autorrevision final, archivo del cambio y sincronizacion de `openspec/specs/merchant-dashboard/spec.md`.
 
 Investigar un pago UNKNOWN sin tocarlo: claridad total y botones solo para quien puede. 🐢 💨

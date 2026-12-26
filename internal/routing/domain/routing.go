@@ -62,6 +62,7 @@ type Candidate struct {
 	MaxAmountMinor int64
 	Healthy        bool
 	CircuitOpen    bool
+	CircuitState   string
 	// MetricsDefaulted reports that no traffic was observed in the window and
 	// the configured default success rate and latency were used.
 	MetricsDefaulted bool
@@ -69,6 +70,17 @@ type Candidate struct {
 	LatencyP95Ms     int
 	CostFixedMinor   int64
 	CostBps          int64
+}
+
+// ProviderHealth is the dashboard-facing health snapshot of one provider.
+type ProviderHealth struct {
+	ProviderID       string
+	Healthy          bool
+	BreakerState     string
+	Reason           string
+	SuccessRate      float64
+	LatencyP95Ms     int
+	MetricsDefaulted bool
 }
 
 // RouteInput is the deterministic input of a routing decision.
