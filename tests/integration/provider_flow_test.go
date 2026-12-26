@@ -114,6 +114,22 @@ func (s *simulatorClient) setFault(t *testing.T, provider string, payload map[st
 	}
 }
 
+func (s *simulatorClient) clearFault(t *testing.T, provider, operation string) {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodDelete, s.baseURL+"/_simulator/"+provider+"/faults/"+operation, nil)
+	if err != nil {
+		t.Fatalf("new clear fault request: %v", err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("clear fault: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("clear fault status = %d", resp.StatusCode)
+	}
+}
+
 func providersConfigJSON(provider, baseURL string) string {
 	cfg := []providers.ProviderConfig{{
 		ID:        provider,

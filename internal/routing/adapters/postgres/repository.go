@@ -150,6 +150,27 @@ func (r *Repository) CreatePolicy(ctx context.Context, p domain.Policy) error {
 	return nil
 }
 
+// EnsureDefaultPolicy inserts the default policy with ON CONFLICT DO NOTHING
+// and returns the tenant's active policy, so concurrent first authorizations
+// do not fail on the version/active unique constraints.
+func (r *Repository) EnsureDefaultPolicy(ctx context.Context, tenantID string, p domain.Policy) (domain.Policy, error) {
+	if err := postgres.RequireTenant(tenantID); err != nil {
+		return domain.Policy{}, err
+	}
+	raw, err := json.Marshal(policyConfig{AllowedProviders: p.AllowedProviders, MinSuccessRate: p.MinSuccessRate, MaxLatencyP95Ms: p.MaxLatencyP95Ms})
+	if err != nil {
+		return domain.Policy{}, err
+	}
+	if _, err := postgres.Querier(ctx, r.pool).Exec(ctx, `
+		INSERT INTO routing_policies (id, tenant_id, version, status, strategy, config, created_at, activated_at)
+		VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,$8)
+		ON CONFLICT DO NOTHING`,
+		p.ID, p.TenantID, p.Version, string(p.Status), string(p.Strategy), string(raw), p.CreatedAt.UTC(), p.ActivatedAt); err != nil {
+		return domain.Policy{}, fmt.Errorf("ensure default routing policy: %w", err)
+	}
+	return r.ActivePolicy(ctx, tenantID)
+}
+
 func (r *Repository) ArchiveActive(ctx context.Context, tenantID string, now time.Time) error {
 	if err := postgres.RequireTenant(tenantID); err != nil {
 		return err

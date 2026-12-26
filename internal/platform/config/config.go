@@ -35,105 +35,117 @@ type CaptureFeeOverride struct {
 
 // Config holds the runtime configuration shared by cmd/api and cmd/worker.
 type Config struct {
-	DatabaseURL             string
-	HTTPAddr                string
-	AuthIssuer              string
-	AuthAudience            string
-	AuthJWKSURL             string
-	AuthDevMode             bool
-	DefaultProviderID       string
-	ProvidersJSON           string
-	StubAuthorizeOutcome    string
-	StubCaptureOutcome      string
-	StubCancelOutcome       string
-	StubFailureClass        string
-	StubAuthorizeDelay      time.Duration
-	StubStateFile           string
-	StubCrashAfterAuthorize bool
-	IdempotencyWaitTimeout  time.Duration
-	IdempotencyLease        time.Duration
-	RecoveryInterval        time.Duration
-	RecoveryBatchSize       int
-	RecoveryLease           time.Duration
-	RecoveryRetryDelay      time.Duration
-	ReconciliationInterval  time.Duration
-	ReconciliationBatchSize int
-	KafkaBrokers            []string
-	EventConsumers          []string
-	OutboxRelayInterval     time.Duration
-	OutboxRelayBatchSize    int
-	OutboxRelayBaseBackoff  time.Duration
-	OutboxRelayMaxBackoff   time.Duration
-	WebhookEncryptionKey    string
-	WebhookAllowPrivate     bool
-	WebhookDispatchInterval time.Duration
-	WebhookDispatchBatch    int
-	WebhookMaxAttempts      int
-	WebhookBaseBackoff      time.Duration
-	WebhookMaxBackoff       time.Duration
-	RateLimitTenantRequests int
-	RateLimitAPIKeyRequests int
-	RateLimitWindow         time.Duration
-	RoutingHealthWindow     time.Duration
-	RoutingBreakerFailures  int
-	RoutingBreakerOpen      time.Duration
-	RoutingDefaultSuccess   float64
-	RoutingDefaultLatencyMS int
-	CaptureFeeBPS           int64
-	CaptureFeeFixedMinor    int64
-	CaptureFeeOverrides     []CaptureFeeOverride
-	InstanceID              string
-	AutoMigrate             bool
-	LogLevel                string
-	ShutdownTimeout         time.Duration
+	DatabaseURL                   string
+	HTTPAddr                      string
+	AuthIssuer                    string
+	AuthAudience                  string
+	AuthJWKSURL                   string
+	AuthDevMode                   bool
+	DefaultProviderID             string
+	ProvidersJSON                 string
+	StubAuthorizeOutcome          string
+	StubCaptureOutcome            string
+	StubCancelOutcome             string
+	StubFailureClass              string
+	StubAuthorizeDelay            time.Duration
+	StubStateFile                 string
+	StubCrashAfterAuthorize       bool
+	IdempotencyWaitTimeout        time.Duration
+	IdempotencyLease              time.Duration
+	RecoveryInterval              time.Duration
+	RecoveryBatchSize             int
+	RecoveryLease                 time.Duration
+	RecoveryRetryDelay            time.Duration
+	ReconciliationInterval        time.Duration
+	ReconciliationBatchSize       int
+	KafkaBrokers                  []string
+	EventConsumers                []string
+	OutboxRelayInterval           time.Duration
+	OutboxRelayBatchSize          int
+	OutboxRelayBaseBackoff        time.Duration
+	OutboxRelayMaxBackoff         time.Duration
+	WebhookEncryptionKey          string
+	WebhookAllowPrivate           bool
+	WebhookDispatchInterval       time.Duration
+	WebhookDispatchBatch          int
+	WebhookMaxAttempts            int
+	WebhookBaseBackoff            time.Duration
+	WebhookMaxBackoff             time.Duration
+	RateLimitTenantRequests       int
+	RateLimitAPIKeyRequests       int
+	RateLimitWindow               time.Duration
+	RoutingHealthWindow           time.Duration
+	RoutingBreakerFailures        int
+	RoutingBreakerOpen            time.Duration
+	RoutingDefaultSuccess         float64
+	RoutingDefaultLatencyMS       int
+	ProviderRetryMaxAttempts      int
+	ProviderRetryBaseDelay        time.Duration
+	ProviderRetryMaxDelay         time.Duration
+	ProviderBreakerHalfOpenCalls  int
+	ProviderBulkheadMaxConcurrent int
+	ProviderBulkheadMaxWait       time.Duration
+	CaptureFeeBPS                 int64
+	CaptureFeeFixedMinor          int64
+	CaptureFeeOverrides           []CaptureFeeOverride
+	InstanceID                    string
+	AutoMigrate                   bool
+	LogLevel                      string
+	ShutdownTimeout               time.Duration
 }
 
 // FromEnv reads configuration from NEXO_* environment variables.
 func FromEnv() (Config, error) {
 	cfg := Config{
-		DatabaseURL:             getenv("NEXO_DATABASE_URL", "postgres://nexo:nexo@localhost:5432/nexo?sslmode=disable"),
-		HTTPAddr:                getenv("NEXO_HTTP_ADDR", ":8080"),
-		AuthIssuer:              getenv("NEXO_AUTH_ISSUER", "nexo-dev"),
-		AuthAudience:            getenv("NEXO_AUTH_AUDIENCE", "nexo-api"),
-		AuthJWKSURL:             getenv("NEXO_AUTH_JWKS_URL", ""),
-		DefaultProviderID:       getenv("NEXO_DEFAULT_PROVIDER_ID", ""),
-		ProvidersJSON:           getenv("NEXO_PROVIDERS", ""),
-		StubAuthorizeOutcome:    getenv("NEXO_STUB_AUTHORIZE_OUTCOME", "SUCCEEDED"),
-		StubCaptureOutcome:      getenv("NEXO_STUB_CAPTURE_OUTCOME", "SUCCEEDED"),
-		StubCancelOutcome:       getenv("NEXO_STUB_CANCEL_OUTCOME", "SUCCEEDED"),
-		StubFailureClass:        getenv("NEXO_STUB_FAILURE_CLASS", "DECLINED"),
-		StubStateFile:           getenv("NEXO_STUB_STATE_FILE", ""),
-		InstanceID:              getenv("NEXO_INSTANCE_ID", "nexo-local"),
-		LogLevel:                getenv("NEXO_LOG_LEVEL", "info"),
-		ShutdownTimeout:         10 * time.Second,
-		IdempotencyWaitTimeout:  5 * time.Second,
-		IdempotencyLease:        60 * time.Second,
-		RecoveryInterval:        5 * time.Second,
-		RecoveryBatchSize:       50,
-		RecoveryLease:           30 * time.Second,
-		RecoveryRetryDelay:      5 * time.Second,
-		ReconciliationInterval:  1 * time.Second,
-		ReconciliationBatchSize: 10,
-		EventConsumers:          []string{"payment-projection", "webhook-dispatcher"},
-		OutboxRelayInterval:     1 * time.Second,
-		OutboxRelayBatchSize:    50,
-		OutboxRelayBaseBackoff:  1 * time.Second,
-		OutboxRelayMaxBackoff:   5 * time.Minute,
-		WebhookDispatchInterval: 500 * time.Millisecond,
-		WebhookDispatchBatch:    20,
-		WebhookMaxAttempts:      5,
-		WebhookBaseBackoff:      200 * time.Millisecond,
-		WebhookMaxBackoff:       time.Minute,
-		RateLimitTenantRequests: 600,
-		RateLimitAPIKeyRequests: 0,
-		RateLimitWindow:         60 * time.Second,
-		RoutingHealthWindow:     5 * time.Minute,
-		RoutingBreakerFailures:  5,
-		RoutingBreakerOpen:      30 * time.Second,
-		RoutingDefaultSuccess:   1,
-		RoutingDefaultLatencyMS: 0,
-		CaptureFeeBPS:           300,
-		CaptureFeeFixedMinor:    0,
+		DatabaseURL:                   getenv("NEXO_DATABASE_URL", "postgres://nexo:nexo@localhost:5432/nexo?sslmode=disable"),
+		HTTPAddr:                      getenv("NEXO_HTTP_ADDR", ":8080"),
+		AuthIssuer:                    getenv("NEXO_AUTH_ISSUER", "nexo-dev"),
+		AuthAudience:                  getenv("NEXO_AUTH_AUDIENCE", "nexo-api"),
+		AuthJWKSURL:                   getenv("NEXO_AUTH_JWKS_URL", ""),
+		DefaultProviderID:             getenv("NEXO_DEFAULT_PROVIDER_ID", ""),
+		ProvidersJSON:                 getenv("NEXO_PROVIDERS", ""),
+		StubAuthorizeOutcome:          getenv("NEXO_STUB_AUTHORIZE_OUTCOME", "SUCCEEDED"),
+		StubCaptureOutcome:            getenv("NEXO_STUB_CAPTURE_OUTCOME", "SUCCEEDED"),
+		StubCancelOutcome:             getenv("NEXO_STUB_CANCEL_OUTCOME", "SUCCEEDED"),
+		StubFailureClass:              getenv("NEXO_STUB_FAILURE_CLASS", "DECLINED"),
+		StubStateFile:                 getenv("NEXO_STUB_STATE_FILE", ""),
+		InstanceID:                    getenv("NEXO_INSTANCE_ID", "nexo-local"),
+		LogLevel:                      getenv("NEXO_LOG_LEVEL", "info"),
+		ShutdownTimeout:               10 * time.Second,
+		IdempotencyWaitTimeout:        5 * time.Second,
+		IdempotencyLease:              60 * time.Second,
+		RecoveryInterval:              5 * time.Second,
+		RecoveryBatchSize:             50,
+		RecoveryLease:                 30 * time.Second,
+		RecoveryRetryDelay:            5 * time.Second,
+		ReconciliationInterval:        1 * time.Second,
+		ReconciliationBatchSize:       10,
+		EventConsumers:                []string{"payment-projection", "webhook-dispatcher"},
+		OutboxRelayInterval:           1 * time.Second,
+		OutboxRelayBatchSize:          50,
+		OutboxRelayBaseBackoff:        1 * time.Second,
+		OutboxRelayMaxBackoff:         5 * time.Minute,
+		WebhookDispatchInterval:       500 * time.Millisecond,
+		WebhookDispatchBatch:          20,
+		WebhookMaxAttempts:            5,
+		WebhookBaseBackoff:            200 * time.Millisecond,
+		WebhookMaxBackoff:             time.Minute,
+		RateLimitTenantRequests:       600,
+		RateLimitAPIKeyRequests:       0,
+		RateLimitWindow:               60 * time.Second,
+		RoutingHealthWindow:           5 * time.Minute,
+		RoutingBreakerFailures:        5,
+		RoutingBreakerOpen:            30 * time.Second,
+		RoutingDefaultSuccess:         1,
+		RoutingDefaultLatencyMS:       0,
+		ProviderRetryMaxAttempts:      2,
+		ProviderRetryBaseDelay:        50 * time.Millisecond,
+		ProviderRetryMaxDelay:         500 * time.Millisecond,
+		ProviderBreakerHalfOpenCalls:  1,
+		ProviderBulkheadMaxConcurrent: 10,
+		ProviderBulkheadMaxWait:       100 * time.Millisecond,
+		CaptureFeeBPS:                 300,
+		CaptureFeeFixedMinor:          0,
 	}
 
 	auto, err := strconv.ParseBool(getenv("NEXO_AUTO_MIGRATE", "true"))
@@ -283,6 +295,24 @@ func FromEnv() (Config, error) {
 		return Config{}, err
 	}
 	if cfg.RoutingDefaultLatencyMS, err = nonNegativeIntEnv("NEXO_ROUTING_DEFAULT_LATENCY_P95_MS", cfg.RoutingDefaultLatencyMS); err != nil {
+		return Config{}, err
+	}
+	if cfg.ProviderRetryMaxAttempts, err = intEnv("NEXO_PROVIDER_RETRY_MAX_ATTEMPTS", cfg.ProviderRetryMaxAttempts); err != nil {
+		return Config{}, err
+	}
+	if cfg.ProviderRetryBaseDelay, err = durationMillisEnv("NEXO_PROVIDER_RETRY_BASE_DELAY_MS", cfg.ProviderRetryBaseDelay, true); err != nil {
+		return Config{}, err
+	}
+	if cfg.ProviderRetryMaxDelay, err = durationMillisEnv("NEXO_PROVIDER_RETRY_MAX_DELAY_MS", cfg.ProviderRetryMaxDelay, true); err != nil {
+		return Config{}, err
+	}
+	if cfg.ProviderBreakerHalfOpenCalls, err = intEnv("NEXO_PROVIDER_BREAKER_HALF_OPEN_MAX_CALLS", cfg.ProviderBreakerHalfOpenCalls); err != nil {
+		return Config{}, err
+	}
+	if cfg.ProviderBulkheadMaxConcurrent, err = intEnv("NEXO_PROVIDER_BULKHEAD_MAX_CONCURRENT", cfg.ProviderBulkheadMaxConcurrent); err != nil {
+		return Config{}, err
+	}
+	if cfg.ProviderBulkheadMaxWait, err = durationMillisEnv("NEXO_PROVIDER_BULKHEAD_MAX_WAIT_MS", cfg.ProviderBulkheadMaxWait, true); err != nil {
 		return Config{}, err
 	}
 

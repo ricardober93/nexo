@@ -16,8 +16,9 @@ type Router struct{ service *application.RoutingService }
 // NewRouter builds the payments route selector adapter.
 func NewRouter(service *application.RoutingService) *Router { return &Router{service: service} }
 
-// SelectProvider routes an authorization and maps routing errors.
-func (r *Router) SelectProvider(ctx context.Context, cmd paymentsapplication.RouteSelectionCommand) (string, error) {
+// SelectRoute routes an authorization and returns the selected provider with
+// the full deterministic ranking for safe failover.
+func (r *Router) SelectRoute(ctx context.Context, cmd paymentsapplication.RouteSelectionCommand) (paymentsapplication.RouteSelection, error) {
 	decision, err := r.service.Route(ctx, application.RouteCommand{
 		TenantID: cmd.TenantID, PaymentID: cmd.PaymentID, Operation: cmd.Operation,
 		Amount:             domain.Amount{MinorUnits: cmd.Amount.MinorUnits, Currency: string(cmd.Amount.Currency)},
@@ -25,11 +26,18 @@ func (r *Router) SelectProvider(ctx context.Context, cmd paymentsapplication.Rou
 	})
 	if err != nil {
 		if errors.Is(err, application.ErrNoEligibleProviders) {
-			return "", paymentsapplication.ErrNoEligibleProvider
+			return paymentsapplication.RouteSelection{}, paymentsapplication.ErrNoEligibleProvider
 		}
-		return "", err
+		return paymentsapplication.RouteSelection{}, err
 	}
-	return decision.ProviderID, nil
+	ranked := append([]string(nil), decision.Ranked...)
+	if len(ranked) == 0 && decision.ProviderID != "" {
+		ranked = []string{decision.ProviderID}
+	}
+	if decision.ProviderID != "" && (len(ranked) == 0 || ranked[0] != decision.ProviderID) {
+		ranked = append([]string{decision.ProviderID}, ranked...)
+	}
+	return paymentsapplication.RouteSelection{ProviderID: decision.ProviderID, Ranked: ranked}, nil
 }
 
 var _ paymentsapplication.RouteSelector = (*Router)(nil)

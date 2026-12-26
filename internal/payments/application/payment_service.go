@@ -257,7 +257,7 @@ func (s *PaymentService) AuthorizePayment(ctx context.Context, cmd AuthorizePaym
 
 	attemptID := s.ids.NewID("att")
 	now := s.clock.Now()
-	providerID := s.defaultProviderID
+	providerIDs := []string{s.defaultProviderID}
 	if s.router != nil {
 		var payment domain.PaymentIntent
 		if err := s.uow.WithinTenantTx(ctx, cmd.TenantID, func(ctx context.Context) error {
@@ -267,15 +267,25 @@ func (s *PaymentService) AuthorizePayment(ctx context.Context, cmd AuthorizePaym
 		}); err != nil {
 			return PaymentResult{}, err
 		}
-		selected, selectErr := s.router.SelectProvider(ctx, RouteSelectionCommand{
+		selection, selectErr := s.router.SelectRoute(ctx, RouteSelectionCommand{
 			TenantID: cmd.TenantID, PaymentID: cmd.PaymentID, Operation: "AUTHORIZE",
 			Amount: payment.Amount, RequiredOperations: []string{"AUTHORIZE"},
 		})
 		if selectErr != nil {
 			return PaymentResult{}, selectErr
 		}
-		providerID = selected
+		if len(selection.Ranked) == 0 {
+			if selection.ProviderID == "" {
+				return PaymentResult{}, ErrNoEligibleProvider
+			}
+			selection.Ranked = []string{selection.ProviderID}
+		}
+		providerIDs = append([]string(nil), selection.Ranked...)
+		if selection.ProviderID != "" && providerIDs[0] != selection.ProviderID {
+			providerIDs = append([]string{selection.ProviderID}, providerIDs...)
+		}
 	}
+	firstProviderID := providerIDs[0]
 	var (
 		reserved domain.PaymentIntent
 		existing IdempotencyRecord
@@ -317,15 +327,15 @@ func (s *PaymentService) AuthorizePayment(ctx context.Context, cmd AuthorizePaym
 			return err
 		}
 
-		attempt, err := domain.NewPaymentAttempt(attemptID, cmd.TenantID, cmd.PaymentID, providerID, domain.OperationAuthorize, now)
+		attempt, err := domain.NewPaymentAttempt(attemptID, cmd.TenantID, cmd.PaymentID, firstProviderID, domain.OperationAuthorize, now)
 		if err != nil {
 			return err
 		}
 		if err := s.attempts.Create(ctx, attempt); err != nil {
 			return err
 		}
-		if err := s.createProviderOperation(ctx, cmd.TenantID, payment, attemptID, domain.OperationAuthorize, now, providerID, providerAuthorizePayload{
-			ProviderID: providerID,
+		if err := s.createProviderOperation(ctx, cmd.TenantID, payment, attemptID, domain.OperationAuthorize, now, firstProviderID, providerAuthorizePayload{
+			ProviderID: firstProviderID,
 			PaymentID:  payment.ID,
 			Reference:  payment.Reference,
 			Amount: moneyPayload{
@@ -357,32 +367,129 @@ func (s *PaymentService) AuthorizePayment(ctx context.Context, cmd AuthorizePaym
 		return s.handleExistingIdempotency(ctx, existing, hash)
 	}
 
-	result, callErr := s.gateway.Authorize(ctx, providers.AuthorizeRequest{
-		ProviderID:     providerID,
-		IdempotencyKey: providerIdempotencyKey(attemptID),
-		PaymentID:      reserved.ID,
-		Reference:      reserved.Reference,
-		Amount: providers.Amount{
-			MinorUnits: reserved.Amount.MinorUnits,
-			Currency:   string(reserved.Amount.Currency),
-		},
-	})
-	attemptResult := mapProviderResult(result, callErr)
-
-	settled, err := s.settleAttempt(ctx, cmd.TenantID, cmd.PaymentID, attemptID, "authorization", attemptResult,
-		func(p *domain.PaymentIntent, r domain.AttemptResult, now time.Time) error {
-			return p.ApplyAuthorization(attemptID, r, now)
-		},
-		&attemptCompletion{
-			tenantID:  cmd.TenantID,
-			operation: OperationAuthorizePayment,
-			key:       cmd.IdempotencyKey,
-			presenter: s.presenter.Authorized,
+	currentAttemptID := attemptID
+	currentProviderID := firstProviderID
+	var failedResult domain.AttemptResult
+	for idx, nextProviderID := range providerIDs {
+		if idx > 0 {
+			newAttemptID := s.ids.NewID("att")
+			failoverNow := s.clock.Now()
+			if err := s.failoverAuthorizationAttempt(ctx, cmd.TenantID, cmd.PaymentID,
+				currentAttemptID, failedResult, currentProviderID, newAttemptID, nextProviderID, failoverNow); err != nil {
+				return PaymentResult{}, err
+			}
+			currentAttemptID = newAttemptID
+			currentProviderID = nextProviderID
+		}
+		result, callErr := s.gateway.Authorize(ctx, providers.AuthorizeRequest{
+			ProviderID:     currentProviderID,
+			IdempotencyKey: providerIdempotencyKey(currentAttemptID),
+			PaymentID:      reserved.ID,
+			Reference:      reserved.Reference,
+			Amount: providers.Amount{
+				MinorUnits: reserved.Amount.MinorUnits,
+				Currency:   string(reserved.Amount.Currency),
+			},
 		})
-	if err != nil {
-		return PaymentResult{}, err
+		attemptResult := mapProviderResult(result, callErr)
+		if providerErrorIsNoEffect(callErr) && idx < len(providerIDs)-1 {
+			failedResult = attemptResult
+			continue
+		}
+		settled, err := s.settleAttempt(ctx, cmd.TenantID, cmd.PaymentID, currentAttemptID, "authorization", attemptResult,
+			func(p *domain.PaymentIntent, r domain.AttemptResult, now time.Time) error {
+				return p.ApplyAuthorization(currentAttemptID, r, now)
+			},
+			&attemptCompletion{
+				tenantID:  cmd.TenantID,
+				operation: OperationAuthorizePayment,
+				key:       cmd.IdempotencyKey,
+				presenter: s.presenter.Authorized,
+			})
+		if err != nil {
+			return PaymentResult{}, err
+		}
+		return PaymentResult{Payment: settled, ResourceID: settled.ID}, nil
 	}
-	return PaymentResult{Payment: settled, ResourceID: settled.ID}, nil
+	return PaymentResult{}, ErrNoEligibleProvider
+}
+
+func (s *PaymentService) failoverAuthorizationAttempt(
+	ctx context.Context,
+	tenantID, paymentID, failedAttemptID string,
+	failedResult domain.AttemptResult,
+	previousProviderID, nextAttemptID, nextProviderID string,
+	now time.Time,
+) error {
+	return s.uow.WithinTenantTx(ctx, tenantID, func(ctx context.Context) error {
+		payment, err := s.payments.GetForUpdate(ctx, tenantID, paymentID)
+		if err != nil {
+			return err
+		}
+		if payment.Status != domain.PaymentProcessing || payment.PendingOperation != domain.OperationAuthorize || payment.PendingAttemptID != failedAttemptID {
+			return fmt.Errorf("%w: payment is not pending authorization attempt %s", domain.ErrInvalidTransition, failedAttemptID)
+		}
+		attempt, err := s.attempts.GetForUpdate(ctx, tenantID, failedAttemptID)
+		if err != nil {
+			return err
+		}
+		if err := attempt.ApplyResult(failedResult, now); err != nil {
+			return err
+		}
+		if err := s.attempts.Update(ctx, attempt); err != nil {
+			return err
+		}
+		opState, providerReference, errorClass := providerOperationOutcome(failedResult)
+		if err := s.providerOps.FinishByAttempt(ctx, tenantID, failedAttemptID, opState, providerReference, errorClass, now); err != nil {
+			return err
+		}
+		expectedVersion := payment.Version
+		if err := payment.SwitchPendingAttempt(domain.OperationAuthorize, nextAttemptID, now); err != nil {
+			return err
+		}
+		if err := s.payments.Update(ctx, payment, expectedVersion); err != nil {
+			return err
+		}
+		nextAttempt, err := domain.NewPaymentAttempt(nextAttemptID, tenantID, paymentID, nextProviderID, domain.OperationAuthorize, now)
+		if err != nil {
+			return err
+		}
+		if err := s.attempts.Create(ctx, nextAttempt); err != nil {
+			return err
+		}
+		if err := s.createProviderOperation(ctx, tenantID, payment, nextAttemptID, domain.OperationAuthorize, now, nextProviderID, providerAuthorizePayload{
+			ProviderID: nextProviderID,
+			PaymentID:  payment.ID,
+			Reference:  payment.Reference,
+			Amount: moneyPayload{
+				MinorUnits: payment.Amount.MinorUnits,
+				Currency:   string(payment.Amount.Currency),
+			},
+		}); err != nil {
+			return err
+		}
+		return s.history.Append(ctx, domain.StatusTransition{
+			ID:         s.ids.NewID("his"),
+			TenantID:   payment.TenantID,
+			PaymentID:  payment.ID,
+			AttemptID:  nextAttemptID,
+			From:       payment.Status,
+			To:         payment.Status,
+			Reason:     fmt.Sprintf("authorization_failover_from_%s_no_effect", previousProviderID),
+			OccurredAt: payment.UpdatedAt,
+		})
+	})
+}
+
+func providerErrorIsNoEffect(err error) bool {
+	if err == nil {
+		return false
+	}
+	var providerErr *providers.Error
+	if errors.As(err, &providerErr) {
+		return providerErr.Class == providers.ErrorClassNoEffect
+	}
+	return false
 }
 
 // CapturePaymentCommand requests the single full capture of an authorized

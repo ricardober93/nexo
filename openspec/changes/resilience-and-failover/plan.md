@@ -9,6 +9,13 @@ created_by:
     name: "DeepSeek V4.1 Flash"
     version: "1214"
     reasoning_effort: "high"
+implemented_by:
+  tool: "OpenCode"
+  model:
+    name: "DeepSeek V4.1 Flash"
+    version: "1214"
+    reasoning_effort: "high"
+last_implementation_at: "2026-12-26T03:40:14Z"
 ---
 
 # Resiliencia y failover seguro
@@ -21,6 +28,7 @@ Mantener el servicio estable y evitar cobros duplicados cuando un proveedor fall
 
 - Arquitectura hexagonal: la resiliencia es un decorador del adaptador de salida alrededor de `providers.Gateway`; `domain` y `application` no importan tipos de circuit breaker ni de reintentos.
 - La resiliencia vive en `internal/platform/resilience` como primitivas genericas y se compone alrededor de cada `providers.Gateway`; el dominio no conoce circuit breakers ni reintentos.
+- Los fallos de red se inyectan con los modos del simulador (`UNAVAILABLE`, `DROP_RESPONSE`, `LATENCY`) en lugar de Toxiproxy para no introducir una dependencia nueva; Toxiproxy queda para `chaos-engineering`.
 - El deadline de cada operacion deriva del contexto de la solicitud y de la configuracion del proveedor; se descarta un timeout global unico.
 - Solo se reintentan errores `NO_EFFECT`; nunca `UNKNOWN_OUTCOME` ni `DEFINITIVE_FAILURE`; maximo configurable de intentos con backoff exponencial y jitter completo dentro del deadline.
 - Circuit breaker por proveedor con estados cerrado, abierto y semiabierto, y bulkhead por proveedor con semaforo acotado; se descarta encolar trabajo sin limite.
@@ -59,15 +67,15 @@ func (s *PaymentService) AuthorizePayment(ctx context.Context, cmd AuthorizePaym
 **Tests**
 
 - `internal/platform/resilience/guard_test.go`: el circuit breaker abre tras el umbral, rechaza mientras esta abierto, pasa a semiabierto y cierra tras un exito; el bulkhead limita la concurrencia y respeta el deadline; los reintentos solo ocurren con `NO_EFFECT` y respetan el maximo y el deadline.
-- `tests/integration/resilience_failover_test.go` (Testcontainers + simuladores + Toxiproxy): proveedor caido antes de ejecutar hace failover al siguiente del ranking con dos intentos registrados; timeout tras enviar deja UNKNOWN sin failover; circuit breaker abierto rechaza rapido sin llamar al proveedor; el bulkhead mantiene acotada la concurrencia.
+- `tests/integration/resilience_failover_test.go` (Testcontainers + simuladores con fallos `UNAVAILABLE`, `DROP_RESPONSE` y `LATENCY`): proveedor caido antes de ejecutar hace failover al siguiente del ranking con dos intentos registrados; timeout tras enviar deja UNKNOWN sin failover; circuit breaker abierto rechaza rapido sin llamar al proveedor; el bulkhead mantiene acotada la concurrencia.
 
-- [ ] Implementar `internal/platform/resilience` con circuit breaker, bulkhead, politica de reintentos con jitter y deadline, y sus pruebas unitarias.
-- [ ] Envolver cada `providers.Gateway` del registro con el decorador de resiliencia y exponer `Snapshot` como `HealthSource` para ruteo.
-- [ ] Cambiar `AuthorizePayment` para iterar el ranking de ruteo solo ante errores `NO_EFFECT` y registrar un intento por proveedor probado.
-- [ ] Anadir la configuracion de timeouts, reintentos, breaker y bulkhead a `cmd/api` y `compose.yaml`.
-- [ ] Exponer las metricas basicas de estado del breaker y llamadas rechazadas para que las consuma observabilidad.
-- [ ] Escribir las pruebas de integracion de failover seguro, resultado incierto, circuit breaker y bulkhead con Testcontainers y Toxiproxy.
-- [ ] Verificar typecheck, lint y todas las suites de pruebas con los comandos de verificacion del proyecto, y comprobar el comportamiento de la fase en la app en ejecucion. Corregir los problemas si los hay.
+- [x] Implementar `internal/platform/resilience` con circuit breaker, bulkhead, politica de reintentos con jitter y deadline, y sus pruebas unitarias.
+- [x] Envolver cada `providers.Gateway` del registro con el decorador de resiliencia y exponer `Snapshot` como `HealthSource` para ruteo.
+- [x] Cambiar `AuthorizePayment` para iterar el ranking de ruteo solo ante errores `NO_EFFECT` y registrar un intento por proveedor probado.
+- [x] Anadir la configuracion de timeouts, reintentos, breaker y bulkhead a `cmd/api` y `compose.yaml`.
+- [x] Exponer las metricas basicas de estado del breaker y llamadas rechazadas para que las consuma observabilidad.
+- [x] Escribir las pruebas de integracion de failover seguro, resultado incierto, circuit breaker y bulkhead con Testcontainers y simuladores de fallos.
+- [x] Verificar typecheck, lint y todas las suites de pruebas con los comandos de verificacion del proyecto, y comprobar el comportamiento de la fase en la app en ejecucion. Corregir los problemas si los hay.
 
 ### Phase 2: Recuperacion de UNKNOWN y apagado ordenado
 
@@ -103,6 +111,6 @@ func (s *Server) Run(ctx context.Context) error // deja de aceptar, espera en cu
 
 ## Next step
 
-Run `/openspec-apply-change` to implement the first phase.
+Run `/openspec-apply-change` to implement the next phase: Phase 2 (Recuperacion de UNKNOWN y apagado ordenado).
 
 Si el proveedor tropieza, el cobro no se duplica: se investiga, se consulta y se resuelve. 🐢 💨

@@ -148,18 +148,20 @@ func TestRoutingObservedHealthCircuitBreakerAndDefaults(t *testing.T) {
 		"NEXO_ROUTING_HEALTH_WINDOW_MS=60000",
 		"NEXO_ROUTING_BREAKER_FAILURES=2",
 		"NEXO_ROUTING_BREAKER_OPEN_MS=60000",
+		"NEXO_PROVIDER_RETRY_MAX_ATTEMPTS=1",
 	)
 	merchantID := seedTenant(t, tenantID)
 	sim.setFault(t, "alpha-pay", map[string]any{
 		"operation": "AUTHORIZE",
-		"mode":      "DECLINE",
-		"remaining": 2,
+		"mode":      "UNAVAILABLE",
+		"remaining": 10,
 	})
+	t.Cleanup(func() { sim.clearFault(t, "alpha-pay", "AUTHORIZE") })
 
 	first := createPayment(t, api, merchantID, 40000, "EUR", "order-routing-breaker-1")
 	resp := api.doIdempotent(http.MethodPost, "/v1/payments/"+first.ID+"/authorize", nil, newKey("breaker-auth-1"))
-	if resp.Status != http.StatusOK || decodePayment(t, resp).Status != "FAILED" {
-		t.Fatalf("first authorize status = %d body=%s, want FAILED", resp.Status, resp.Body)
+	if resp.Status != http.StatusOK || decodePayment(t, resp).Status != "AUTHORIZED" {
+		t.Fatalf("first authorize status = %d body=%s, want AUTHORIZED via failover", resp.Status, resp.Body)
 	}
 	firstDecision := routingDecisionFor(t, api, first.ID)
 	if firstDecision.ProviderID != "alpha-pay" {
@@ -168,11 +170,17 @@ func TestRoutingObservedHealthCircuitBreakerAndDefaults(t *testing.T) {
 	if !strings.Contains(firstDecision.Explanation, "defaults [alpha-pay,beta-pay] (no traffic in window)") {
 		t.Fatalf("first explanation = %q, want no-traffic defaults note", firstDecision.Explanation)
 	}
+	if got := scalarInt(t, `SELECT count(*) FROM payments_attempts WHERE tenant_id = $1 AND payment_id = $2 AND provider_id = 'alpha-pay' AND status = 'FAILED' AND failure_class = 'UNAVAILABLE'`, tenantID, first.ID); got != 1 {
+		t.Fatalf("first alpha failed attempts = %d, want 1", got)
+	}
+	if got := scalarInt(t, `SELECT count(*) FROM payments_attempts WHERE tenant_id = $1 AND payment_id = $2 AND provider_id = 'beta-pay' AND status = 'SUCCEEDED'`, tenantID, first.ID); got != 1 {
+		t.Fatalf("first beta succeeded attempts = %d, want 1", got)
+	}
 
 	second := createPayment(t, api, merchantID, 40000, "EUR", "order-routing-breaker-2")
 	resp = api.doIdempotent(http.MethodPost, "/v1/payments/"+second.ID+"/authorize", nil, newKey("breaker-auth-2"))
-	if resp.Status != http.StatusOK || decodePayment(t, resp).Status != "FAILED" {
-		t.Fatalf("second authorize status = %d body=%s, want FAILED", resp.Status, resp.Body)
+	if resp.Status != http.StatusOK || decodePayment(t, resp).Status != "AUTHORIZED" {
+		t.Fatalf("second authorize status = %d body=%s, want AUTHORIZED via failover", resp.Status, resp.Body)
 	}
 
 	// The second observed failure opens alpha-pay's breaker; routing excludes it.
@@ -198,14 +206,17 @@ func TestRoutingObservedHealthCircuitBreakerAndDefaults(t *testing.T) {
 		t.Fatalf("third decision exclusions = %+v, want alpha-pay circuit_open", thirdDecision.Excluded)
 	}
 	for _, paymentID := range []string{first.ID, second.ID} {
-		if got := scalarInt(t, `SELECT count(*) FROM simulator.simulator_operations WHERE provider_id = $1 AND operation = 'AUTHORIZE' AND payment_id = $2`, "alpha-pay", paymentID); got != 1 {
-			t.Fatalf("alpha authorize operations for %s = %d, want 1", paymentID, got)
+		if got := scalarInt(t, `SELECT count(*) FROM payments_attempts WHERE tenant_id = $1 AND payment_id = $2 AND provider_id = 'alpha-pay' AND status = 'FAILED'`, tenantID, paymentID); got != 1 {
+			t.Fatalf("alpha failed attempts for %s = %d, want 1", paymentID, got)
+		}
+		if got := scalarInt(t, `SELECT count(*) FROM payments_attempts WHERE tenant_id = $1 AND payment_id = $2 AND provider_id = 'beta-pay' AND status = 'SUCCEEDED'`, tenantID, paymentID); got != 1 {
+			t.Fatalf("beta succeeded attempts for %s = %d, want 1", paymentID, got)
 		}
 	}
-	if got := scalarInt(t, `SELECT count(*) FROM simulator.simulator_operations WHERE provider_id = $1 AND operation = 'AUTHORIZE' AND payment_id = $2`, "alpha-pay", third.ID); got != 0 {
-		t.Fatalf("alpha authorize operations for breaker-excluded payment = %d, want 0", got)
+	if got := scalarInt(t, `SELECT count(*) FROM payments_attempts WHERE tenant_id = $1 AND payment_id = $2 AND provider_id = 'alpha-pay'`, tenantID, third.ID); got != 0 {
+		t.Fatalf("alpha attempts for breaker-excluded payment = %d, want 0", got)
 	}
-	if got := scalarInt(t, `SELECT count(*) FROM simulator.simulator_operations WHERE provider_id = $1 AND operation = 'AUTHORIZE' AND payment_id = $2`, "beta-pay", third.ID); got != 1 {
-		t.Fatalf("beta authorize operations for third payment = %d, want 1", got)
+	if got := scalarInt(t, `SELECT count(*) FROM payments_attempts WHERE tenant_id = $1 AND payment_id = $2 AND provider_id = 'beta-pay' AND status = 'SUCCEEDED'`, tenantID, third.ID); got != 1 {
+		t.Fatalf("beta succeeded attempts for third payment = %d, want 1", got)
 	}
 }

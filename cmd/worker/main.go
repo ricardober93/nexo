@@ -24,6 +24,7 @@ import (
 	"github.com/ricardober93/nexo/internal/platform/inbox"
 	"github.com/ricardober93/nexo/internal/platform/outbox"
 	"github.com/ricardober93/nexo/internal/platform/postgres"
+	"github.com/ricardober93/nexo/internal/platform/resilience"
 	"github.com/ricardober93/nexo/internal/providers"
 	"github.com/ricardober93/nexo/internal/providers/adapters/stub"
 	reconciliationidentity "github.com/ricardober93/nexo/internal/reconciliation/adapters/identity"
@@ -431,7 +432,27 @@ func buildGateway(cfg config.Config) (providers.Gateway, error) {
 		if providerID == "" {
 			providerID = configs[0].ID
 		}
-		return providers.NewMultiGateway(registry, providerID), nil
+		guard := resilience.NewGuard(resilience.Config{
+			Breaker: resilience.BreakerConfig{
+				FailureThreshold: cfg.RoutingBreakerFailures,
+				OpenFor:          cfg.RoutingBreakerOpen,
+				HalfOpenMaxCalls: cfg.ProviderBreakerHalfOpenCalls,
+			},
+			Bulkhead: resilience.BulkheadConfig{
+				MaxConcurrent: cfg.ProviderBulkheadMaxConcurrent,
+				MaxWait:       cfg.ProviderBulkheadMaxWait,
+			},
+			Retry: resilience.RetryConfig{
+				MaxAttempts: cfg.ProviderRetryMaxAttempts,
+				BaseDelay:   cfg.ProviderRetryBaseDelay,
+				MaxDelay:    cfg.ProviderRetryMaxDelay,
+			},
+			ObservationWindow: cfg.RoutingHealthWindow,
+		})
+		for _, providerCfg := range configs {
+			guard.Register(providerCfg.ID)
+		}
+		return resilience.NewGateway(providers.NewMultiGateway(registry, providerID), guard), nil
 	}
 	return buildStubGateway(cfg)
 }

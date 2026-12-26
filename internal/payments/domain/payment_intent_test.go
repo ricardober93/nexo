@@ -299,3 +299,32 @@ func TestNewPaymentAttemptRejectsInvalidInput(t *testing.T) {
 		t.Fatalf("empty provider error = %v, want %v", err, ErrInvalidArgument)
 	}
 }
+
+func TestSwitchPendingAttemptKeepsProcessingAndRejectsInvalidState(t *testing.T) {
+	p := newTestPayment(t)
+	if err := p.BeginAuthorization("att_1", testNow); err != nil {
+		t.Fatalf("BeginAuthorization() unexpected error = %v", err)
+	}
+	version := p.Version
+	if err := p.SwitchPendingAttempt(OperationAuthorize, "att_2", testNow.Add(time.Second)); err != nil {
+		t.Fatalf("SwitchPendingAttempt() unexpected error = %v", err)
+	}
+	if p.Status != PaymentProcessing || p.PendingOperation != OperationAuthorize || p.PendingAttemptID != "att_2" || p.Version != version+1 {
+		t.Fatalf("payment after switch = %+v", p)
+	}
+	if err := p.SwitchPendingAttempt(OperationAuthorize, "att_2", testNow); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("same attempt error = %v, want ErrInvalidArgument", err)
+	}
+	if err := p.SwitchPendingAttempt(OperationCapture, "att_3", testNow); !errors.Is(err, ErrInvalidTransition) {
+		t.Fatalf("wrong operation error = %v, want ErrInvalidTransition", err)
+	}
+	if err := p.ApplyAuthorization("att_1", AttemptResult{Status: AttemptSucceeded, ProviderReference: "ref"}, testNow); !errors.Is(err, ErrInvalidTransition) {
+		t.Fatalf("stale attempt settlement error = %v, want ErrInvalidTransition", err)
+	}
+	if err := p.ApplyAuthorization("att_2", AttemptResult{Status: AttemptSucceeded, ProviderReference: "ref"}, testNow); err != nil {
+		t.Fatalf("ApplyAuthorization() after switch unexpected error = %v", err)
+	}
+	if p.Status != PaymentAuthorized || p.PendingAttemptID != "" {
+		t.Fatalf("payment after settlement = %+v", p)
+	}
+}

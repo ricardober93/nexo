@@ -94,14 +94,11 @@ func (s *RoutingService) ensureActivePolicy(ctx context.Context, tenantID string
 	policy, err := s.policies.ActivePolicy(ctx, tenantID)
 	if errors.Is(err, ErrPolicyNotFound) {
 		now := s.clock.Now().UTC()
-		policy = domain.Policy{
+		defaultPolicy := domain.Policy{
 			ID: s.ids.NewID("rpol"), TenantID: tenantID, Version: 1, Status: domain.PolicyActive,
 			Strategy: domain.StrategyCost, CreatedAt: now, ActivatedAt: &now,
 		}
-		if err := s.policies.CreatePolicy(ctx, policy); err != nil {
-			return domain.Policy{}, err
-		}
-		return policy, nil
+		return s.policies.EnsureDefaultPolicy(ctx, tenantID, defaultPolicy)
 	}
 	return policy, err
 }

@@ -69,6 +69,26 @@ func (p *PaymentIntent) BeginAuthorization(attemptID string, now time.Time) erro
 	return nil
 }
 
+// SwitchPendingAttempt moves an in-flight PROCESSING operation to a new attempt
+// after a confirmed no-effect failure, keeping the payment PROCESSING.
+func (p *PaymentIntent) SwitchPendingAttempt(operation AttemptOperation, attemptID string, now time.Time) error {
+	if attemptID == "" {
+		return fmt.Errorf("%w: attempt id is required", ErrInvalidArgument)
+	}
+	if p.Status != PaymentProcessing {
+		return fmt.Errorf("%w: cannot switch attempt for a payment in status %s", ErrInvalidTransition, p.Status)
+	}
+	if p.PendingOperation != operation {
+		return fmt.Errorf("%w: pending operation is %s, not %s", ErrInvalidTransition, p.PendingOperation, operation)
+	}
+	if p.PendingAttemptID == attemptID {
+		return fmt.Errorf("%w: attempt %s is already pending", ErrInvalidArgument, attemptID)
+	}
+	p.PendingAttemptID = attemptID
+	p.touch(now)
+	return nil
+}
+
 // ApplyAuthorization applies the outcome of an authorization attempt to a
 // PROCESSING payment.
 func (p *PaymentIntent) ApplyAuthorization(attemptID string, result AttemptResult, now time.Time) error {

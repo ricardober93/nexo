@@ -22,6 +22,9 @@ type PolicyRepository interface {
 	GetPolicy(ctx context.Context, tenantID, policyID string) (domain.Policy, error)
 	ListPolicies(ctx context.Context, tenantID, status string) ([]domain.Policy, error)
 	CreatePolicy(ctx context.Context, policy domain.Policy) error
+	// EnsureDefaultPolicy inserts the default policy if absent and returns the
+	// tenant's active policy, tolerating concurrent first-use creation.
+	EnsureDefaultPolicy(ctx context.Context, tenantID string, policy domain.Policy) (domain.Policy, error)
 	UpdatePolicy(ctx context.Context, policy domain.Policy) error
 	ArchiveActive(ctx context.Context, tenantID string, now time.Time) error
 	NextVersion(ctx context.Context, tenantID string) (int, error)

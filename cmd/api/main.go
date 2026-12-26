@@ -35,6 +35,7 @@ import (
 	"github.com/ricardober93/nexo/internal/platform/postgres"
 	"github.com/ricardober93/nexo/internal/platform/problem"
 	"github.com/ricardober93/nexo/internal/platform/ratelimit"
+	"github.com/ricardober93/nexo/internal/platform/resilience"
 	"github.com/ricardober93/nexo/internal/providers"
 	"github.com/ricardober93/nexo/internal/providers/adapters/stub"
 	reconciliationhttp "github.com/ricardober93/nexo/internal/reconciliation/adapters/http"
@@ -109,12 +110,24 @@ func run() error {
 		Window:      cfg.RateLimitWindow,
 	})
 
-	healthTracker := routingproviders.NewHealthTracker(routingproviders.HealthConfig{
-		Window:                  cfg.RoutingHealthWindow,
-		BreakerFailureThreshold: cfg.RoutingBreakerFailures,
-		BreakerOpenDuration:     cfg.RoutingBreakerOpen,
+	guard := resilience.NewGuard(resilience.Config{
+		Breaker: resilience.BreakerConfig{
+			FailureThreshold: cfg.RoutingBreakerFailures,
+			OpenFor:          cfg.RoutingBreakerOpen,
+			HalfOpenMaxCalls: cfg.ProviderBreakerHalfOpenCalls,
+		},
+		Bulkhead: resilience.BulkheadConfig{
+			MaxConcurrent: cfg.ProviderBulkheadMaxConcurrent,
+			MaxWait:       cfg.ProviderBulkheadMaxWait,
+		},
+		Retry: resilience.RetryConfig{
+			MaxAttempts: cfg.ProviderRetryMaxAttempts,
+			BaseDelay:   cfg.ProviderRetryBaseDelay,
+			MaxDelay:    cfg.ProviderRetryMaxDelay,
+		},
+		ObservationWindow: cfg.RoutingHealthWindow,
 	})
-	gateway, defaultProviderID, providerRegistry, err := buildGateway(cfg, healthTracker)
+	gateway, defaultProviderID, providerRegistry, err := buildGateway(cfg, guard)
 	if err != nil {
 		return err
 	}
@@ -136,7 +149,7 @@ func run() error {
 	routingRepo := routingpostgres.NewRepository(pool)
 	var routingHealth routingapplication.HealthSource = routingproviders.StaticSource{ProviderID: defaultProviderID}
 	if providerRegistry != nil {
-		routingHealth = routingproviders.NewSource(providerRegistry, healthTracker, routingproviders.Defaults{
+		routingHealth = routingproviders.NewSource(providerRegistry, routingproviders.GuardMetrics{Guard: guard}, routingproviders.Defaults{
 			SuccessRate:  cfg.RoutingDefaultSuccess,
 			LatencyP95Ms: cfg.RoutingDefaultLatencyMS,
 		})
@@ -224,7 +237,7 @@ func run() error {
 
 	server := &http.Server{
 		Addr:              cfg.HTTPAddr,
-		Handler:           buildRouter(cfg, logger, pool, service, ledgerHandler, reconciliationHandler, webhookHandler, routingHandler, authenticator, apiKeyService, authorizer, devIssuer, limiter),
+		Handler:           buildRouter(cfg, logger, pool, service, ledgerHandler, reconciliationHandler, webhookHandler, routingHandler, guard, authenticator, apiKeyService, authorizer, devIssuer, limiter),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      30 * time.Second,
@@ -266,6 +279,7 @@ func buildRouter(
 	reconciliationHandler *reconciliationhttp.Handler,
 	webhookHandler *webhookhttp.Handler,
 	routingHandler *routinghttp.Handler,
+	guard *resilience.Guard,
 	authenticator *identityhttp.Authenticator,
 	apiKeyService *identityapplication.APIKeyService,
 	authorizer identityapplication.Authorizer,
@@ -285,6 +299,9 @@ func buildRouter(
 		if err != nil {
 			problem.Write(w, r, problem.Problem{Status: http.StatusInternalServerError, Code: "INTERNAL_ERROR", Title: "Internal error", Detail: "metrics unavailable"})
 			return
+		}
+		if guard != nil {
+			text += guard.MetricsText()
 		}
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
 		_, _ = w.Write([]byte(text))
@@ -343,7 +360,7 @@ func buildTokenVerifier(cfg config.Config) (identityapplication.TokenVerifier, *
 	return issuer, issuer, nil
 }
 
-func buildGateway(cfg config.Config, tracker *routingproviders.HealthTracker) (providers.Gateway, string, *providers.Registry, error) {
+func buildGateway(cfg config.Config, guard *resilience.Guard) (providers.Gateway, string, *providers.Registry, error) {
 	if strings.TrimSpace(cfg.ProvidersJSON) != "" {
 		configs, err := providers.ParseProviderConfigs(cfg.ProvidersJSON)
 		if err != nil {
@@ -357,7 +374,10 @@ func buildGateway(cfg config.Config, tracker *routingproviders.HealthTracker) (p
 		if providerID == "" {
 			providerID = configs[0].ID
 		}
-		gateway := routingproviders.NewObservedGateway(providers.NewMultiGateway(registry, providerID), tracker)
+		for _, providerCfg := range configs {
+			guard.Register(providerCfg.ID)
+		}
+		gateway := resilience.NewGateway(providers.NewMultiGateway(registry, providerID), guard)
 		return gateway, providerID, registry, nil
 	}
 	gateway, err := buildStubGateway(cfg)

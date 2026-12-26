@@ -121,10 +121,17 @@ type RouteSelectionCommand struct {
 	RequiredOperations []string
 }
 
+// RouteSelection is the selected provider and the deterministic ranking used
+// for safe failover.
+type RouteSelection struct {
+	ProviderID string
+	Ranked     []string
+}
+
 // RouteSelector selects a provider deterministically before an attempt is
 // created.
 type RouteSelector interface {
-	SelectProvider(ctx context.Context, cmd RouteSelectionCommand) (string, error)
+	SelectRoute(ctx context.Context, cmd RouteSelectionCommand) (RouteSelection, error)
 }
 
 // CaptureFeeSchedule resolves the platform fee of a capture for a tenant and

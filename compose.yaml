@@ -95,6 +95,15 @@ services:
         [{"id":"alpha-pay","base_url":"http://provider-alpha:8081","timeout_ms":5000,"capabilities":{"currencies":["EUR","USD"],"operations":["AUTHORIZE","CAPTURE","CANCEL","REFUND"],"min_amount_minor":1,"max_amount_minor":1000000000000}},
         {"id":"beta-pay","base_url":"http://provider-beta:8081","timeout_ms":5000,"capabilities":{"currencies":["EUR","USD"],"operations":["AUTHORIZE","CAPTURE","CANCEL","REFUND"],"min_amount_minor":1,"max_amount_minor":1000000000000}},
         {"id":"gamma-pay","base_url":"http://provider-gamma:8081","timeout_ms":5000,"capabilities":{"currencies":["EUR","USD"],"operations":["AUTHORIZE","CAPTURE","CANCEL","REFUND"],"min_amount_minor":1,"max_amount_minor":1000000000000}}]
+      NEXO_ROUTING_HEALTH_WINDOW_MS: "300000"
+      NEXO_ROUTING_BREAKER_FAILURES: "5"
+      NEXO_ROUTING_BREAKER_OPEN_MS: "30000"
+      NEXO_PROVIDER_RETRY_MAX_ATTEMPTS: "2"
+      NEXO_PROVIDER_RETRY_BASE_DELAY_MS: "50"
+      NEXO_PROVIDER_RETRY_MAX_DELAY_MS: "500"
+      NEXO_PROVIDER_BREAKER_HALF_OPEN_MAX_CALLS: "1"
+      NEXO_PROVIDER_BULKHEAD_MAX_CONCURRENT: "10"
+      NEXO_PROVIDER_BULKHEAD_MAX_WAIT_MS: "100"
     ports:
       - "${NEXO_API_PORT:-8080}:8080"
     depends_on:
@@ -121,6 +130,15 @@ services:
         [{"id":"alpha-pay","base_url":"http://provider-alpha:8081","timeout_ms":5000,"capabilities":{"currencies":["EUR","USD"],"operations":["AUTHORIZE","CAPTURE","CANCEL","REFUND"],"min_amount_minor":1,"max_amount_minor":1000000000000}},
         {"id":"beta-pay","base_url":"http://provider-beta:8081","timeout_ms":5000,"capabilities":{"currencies":["EUR","USD"],"operations":["AUTHORIZE","CAPTURE","CANCEL","REFUND"],"min_amount_minor":1,"max_amount_minor":1000000000000}},
         {"id":"gamma-pay","base_url":"http://provider-gamma:8081","timeout_ms":5000,"capabilities":{"currencies":["EUR","USD"],"operations":["AUTHORIZE","CAPTURE","CANCEL","REFUND"],"min_amount_minor":1,"max_amount_minor":1000000000000}}]
+      NEXO_ROUTING_HEALTH_WINDOW_MS: "300000"
+      NEXO_ROUTING_BREAKER_FAILURES: "5"
+      NEXO_ROUTING_BREAKER_OPEN_MS: "30000"
+      NEXO_PROVIDER_RETRY_MAX_ATTEMPTS: "2"
+      NEXO_PROVIDER_RETRY_BASE_DELAY_MS: "50"
+      NEXO_PROVIDER_RETRY_MAX_DELAY_MS: "500"
+      NEXO_PROVIDER_BREAKER_HALF_OPEN_MAX_CALLS: "1"
+      NEXO_PROVIDER_BULKHEAD_MAX_CONCURRENT: "10"
+      NEXO_PROVIDER_BULKHEAD_MAX_WAIT_MS: "100"
     depends_on:
       postgres:
         condition: service_healthy
