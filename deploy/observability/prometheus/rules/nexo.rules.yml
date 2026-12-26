@@ -1,0 +1,62 @@
+groups:
+  - name: nexo-operational
+    interval: 30s
+    rules:
+      - alert: NexoOutboxLagHigh
+        expr: max(nexo_outbox_oldest_age_seconds) > 60
+        for: 2m
+        labels:
+          severity: warning
+          service: nexo
+        annotations:
+          summary: "Outbox acumulado por encima del umbral"
+          description: "El evento pendiente mas antiguo del outbox supera 60 segundos."
+          runbook_url: "https://github.com/ricardober93/nexo/blob/main/docs/runbooks/outbox-lag.md"
+
+      - alert: NexoUnknownPaymentsHigh
+        expr: sum(nexo_unknown_payments_total) > 10
+        for: 5m
+        labels:
+          severity: critical
+          service: nexo
+        annotations:
+          summary: "Pagos UNKNOWN por encima del umbral"
+          description: "Hay mas de 10 intentos de pago en estado UNKNOWN pendientes de recuperacion."
+          runbook_url: "https://github.com/ricardober93/nexo/blob/main/docs/runbooks/unknown-payments.md"
+
+      - alert: NexoProviderErrorRateHigh
+        expr: |
+          sum by (provider) (rate(nexo_provider_requests_total{outcome=~"FAILED|ERROR|UNKNOWN"}[5m]))
+          /
+          clamp_min(sum by (provider) (rate(nexo_provider_requests_total[5m])), 1e-9)
+          > 0.2
+        for: 5m
+        labels:
+          severity: warning
+          service: nexo
+        annotations:
+          summary: "Tasa de error de proveedor alta"
+          description: "Un proveedor supera el 20% de errores en una ventana de 5 minutos."
+          runbook_url: "https://github.com/ricardober93/nexo/blob/main/docs/runbooks/provider-down.md"
+
+      - alert: NexoBreakerOpen
+        expr: max by (provider_id) (nexo_provider_circuit_state) >= 2
+        for: 1m
+        labels:
+          severity: critical
+          service: nexo
+        annotations:
+          summary: "Circuit breaker de proveedor abierto"
+          description: "El circuit breaker de un proveedor lleva abierto mas de 1 minuto."
+          runbook_url: "https://github.com/ricardober93/nexo/blob/main/docs/runbooks/provider-down.md"
+
+      - alert: NexoReconciliationFailed
+        expr: sum(nexo_reconciliation_discrepancies_open) > 0
+        for: 5m
+        labels:
+          severity: warning
+          service: nexo
+        annotations:
+          summary: "Discrepancias de conciliacion abiertas"
+          description: "La conciliacion mantiene discrepancias abiertas durante mas de 5 minutos."
+          runbook_url: "https://github.com/ricardober93/nexo/blob/main/docs/runbooks/reconciliation-discrepancies.md"

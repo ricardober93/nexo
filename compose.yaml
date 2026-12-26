@@ -1,3 +1,6 @@
+include:
+  - deploy/observability/compose.yaml
+
 services:
   postgres:
     image: postgres:17-alpine
@@ -106,6 +109,10 @@ services:
       NEXO_PROVIDER_BULKHEAD_MAX_WAIT_MS: "100"
       NEXO_SHUTDOWN_TIMEOUT_MS: "10000"
       NEXO_WORKERS_MAX_GOROUTINES: "4"
+      OTLP_ENDPOINT: "http://otel-collector:4318"
+      NEXO_LOG_FILE: "/var/log/nexo/api.log"
+    volumes:
+      - nexo-logs:/var/log/nexo
     ports:
       - "${NEXO_API_PORT:-8080}:8080"
     depends_on:
@@ -147,6 +154,11 @@ services:
       NEXO_RECOVERY_LEASE_MS: "30000"
       NEXO_RECOVERY_RETRY_DELAY_MS: "5000"
       NEXO_WORKERS_MAX_GOROUTINES: "4"
+      OTLP_ENDPOINT: "http://otel-collector:4318"
+      NEXO_LOG_FILE: "/var/log/nexo/worker.log"
+      NEXO_WORKER_METRICS_ADDR: ":9090"
+    volumes:
+      - nexo-logs:/var/log/nexo
     depends_on:
       postgres:
         condition: service_healthy
@@ -163,3 +175,8 @@ services:
 
 volumes:
   nexo-postgres:
+  nexo-logs:
+  nexo-prometheus-data:
+  nexo-grafana-data:
+  nexo-loki-data:
+  nexo-tempo-data:

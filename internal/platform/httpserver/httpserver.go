@@ -3,6 +3,7 @@ package httpserver
 
 import (
 	"context"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -38,7 +39,13 @@ func NewLogger(level, service string) *slog.Logger {
 	default:
 		lvl = slog.LevelInfo
 	}
-	var handler slog.Handler = slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: lvl})
+	var writer io.Writer = os.Stdout
+	if logFile := strings.TrimSpace(os.Getenv("NEXO_LOG_FILE")); logFile != "" {
+		if file, err := os.OpenFile(logFile, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644); err == nil {
+			writer = io.MultiWriter(os.Stdout, file)
+		}
+	}
+	var handler slog.Handler = slog.NewJSONHandler(writer, &slog.HandlerOptions{Level: lvl})
 	handler = observability.NewRedactingHandler(handler)
 	return slog.New(observability.NewTraceContextHandler(handler)).With("service", service)
 }

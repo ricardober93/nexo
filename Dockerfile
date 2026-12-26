@@ -9,7 +9,9 @@ RUN CGO_ENABLED=0 go build -o /out/nexo-api ./cmd/api \
  && CGO_ENABLED=0 go build -o /out/nexo-provider-simulator ./cmd/provider-simulator
 
 FROM alpine:3.20
-RUN apk add --no-cache ca-certificates
+RUN apk add --no-cache ca-certificates \
+ && mkdir -p /var/log/nexo \
+ && chown -R nobody:nobody /var/log/nexo
 WORKDIR /app
 COPY --from=build /out/ /app/
 USER nobody

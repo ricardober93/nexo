@@ -1,0 +1,158 @@
+{
+  "uid": "nexo-outbox",
+  "title": "Nexo - Outbox y consumidores",
+  "tags": [
+    "nexo",
+    "outbox"
+  ],
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "30s",
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Eventos pendientes en outbox",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "nexo-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max(nexo_outbox_pending_events)",
+          "legendFormat": "pendientes"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Antiguedad del evento mas antiguo",
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "nexo-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max(nexo_outbox_oldest_age_seconds)",
+          "legendFormat": "segundos"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Entregas webhook pendientes y muertas",
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "nexo-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(nexo_webhook_deliveries_pending)",
+          "legendFormat": "{{metric}}"
+        },
+        {
+          "refId": "B",
+          "expr": "sum(nexo_webhook_deliveries_dead)",
+          "legendFormat": "{{metric}}"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Operaciones asincronas aceptadas",
+      "gridPos": {
+        "x": 12,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "nexo-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(nexo_async_operations_total{outcome=\"accepted\"}[5m]))",
+          "legendFormat": "aceptadas"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    }
+  ]
+}

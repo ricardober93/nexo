@@ -15,7 +15,7 @@ implemented_by:
     name: "DeepSeek V4.1 Flash"
     version: "1214"
     reasoning_effort: "high"
-last_implementation_at: "2026-12-26T14:25:18Z"
+last_implementation_at: "2026-12-26T14:43:31Z"
 ---
 
 # Observabilidad distribuida
@@ -98,16 +98,16 @@ Entrega el colector, Prometheus, Grafana, Loki y Tempo en Compose con datasource
 
 - `deploy/observability` (pruebas de configuracion): `promtool check rules` valida las alertas y una prueba de reglas con series simuladas dispara cada alerta; Grafana arranca con datasources y dashboards provisionados; una traza generada por la API se consulta en Tempo y una alerta de outbox acumulado aparece con su runbook enlazado.
 
-- [ ] Anadir el stack de observabilidad a `compose.yaml` con colector OTLP, Prometheus, Grafana, Loki y Tempo.
-- [ ] Provisionar datasources y dashboards versionados de pagos, proveedores, outbox y conciliacion.
-- [ ] Escribir y validar las reglas de alerta con `promtool` y sus pruebas.
-- [ ] Documentar SLI, SLO y error budgets en `docs/architecture/slo.md`.
-- [ ] Escribir los runbooks de outbox atascado, pagos UNKNOWN, proveedor caido y discrepancias.
-- [ ] Escribir las pruebas de configuracion del stack y de las reglas de alerta.
-- [ ] Verificar typecheck, lint y todas las suites de pruebas con los comandos de verificacion del proyecto, y comprobar el comportamiento de la fase en la app en ejecucion. Corregir los problemas si los hay.
+- [x] Anadir el stack de observabilidad a `compose.yaml` con colector OTLP, Prometheus, Grafana, Loki y Tempo.
+- [x] Provisionar datasources y dashboards versionados de pagos, proveedores, outbox y conciliacion.
+- [x] Escribir y validar las reglas de alerta con `promtool` y sus pruebas.
+- [x] Documentar SLI, SLO y error budgets en `docs/architecture/slo.md`.
+- [x] Escribir los runbooks de outbox atascado, pagos UNKNOWN, proveedor caido y discrepancias.
+- [x] Escribir las pruebas de configuracion del stack y de las reglas de alerta.
+- [x] Verificar typecheck, lint y todas las suites de pruebas con los comandos de verificacion del proyecto, y comprobar el comportamiento de la fase en la app en ejecucion. Corregir los problemas si los hay.
 
 ## Next step
 
-Implementar la Fase 2: stack de observabilidad en Compose, dashboards, reglas de alerta, SLO y runbooks.
+Solicitar revision independiente de la propuesta completa y, si aprueba, archivarla y sincronizar la spec principal.
 
 Cada pago deja su rastro y cada alerta su runbook. 🐢 💨
