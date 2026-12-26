@@ -31,6 +31,7 @@ import (
 	"github.com/ricardober93/nexo/internal/platform/config"
 	"github.com/ricardober93/nexo/internal/platform/httpserver"
 	"github.com/ricardober93/nexo/internal/platform/idgen"
+	"github.com/ricardober93/nexo/internal/platform/observability"
 	"github.com/ricardober93/nexo/internal/platform/outbox"
 	"github.com/ricardober93/nexo/internal/platform/postgres"
 	"github.com/ricardober93/nexo/internal/platform/problem"
@@ -80,11 +81,29 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	shutdownObservability, err := observability.Setup(ctx, observability.Config{
+		ServiceName:  "nexo-api",
+		OTLPEndpoint: cfg.OTLPEndpoint,
+	})
+	if err != nil {
+		return err
+	}
+	defer func() {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := shutdownObservability(shutdownCtx); err != nil {
+			logger.Warn("observability_shutdown_failed", "error", err)
+		}
+	}()
+
 	pool, err := postgres.WaitForPool(ctx, cfg.DatabaseURL, 30*time.Second)
 	if err != nil {
 		return err
 	}
 	defer pool.Close()
+	if err := observability.RegisterDatabaseMetrics(pool); err != nil {
+		logger.Warn("observability_db_metrics_failed", "error", err)
+	}
 
 	if cfg.AutoMigrate {
 		if err := migrations.Up(ctx, cfg.DatabaseURL); err != nil {
@@ -136,6 +155,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	gateway = observability.NewGateway(gateway)
 	ledgerService, err := ledgerapplication.NewLedgerService(ledgerapplication.Dependencies{
 		Accounts:   ledgerpostgres.NewAccountRepository(pool),
 		Entries:    ledgerpostgres.NewEntryRepository(pool),
@@ -203,7 +223,7 @@ func run() error {
 		Refunds:                paymentpostgres.NewRefundRepository(pool),
 		Events:                 outbox.NewPublisher(pool),
 		Presenter:              paymenthttp.Presenter{},
-		Ledger:                 ledgerService,
+		Ledger:                 observability.NewLedgerPoster(ledgerService),
 		Fees:                   feeSchedule,
 		Reconciliation:         paymentpostgres.NewReconciliationRepository(pool),
 		Router:                 routingRouter,
@@ -297,6 +317,7 @@ func buildRouter(
 	limiter ratelimit.RateLimiter,
 ) http.Handler {
 	r := chi.NewRouter()
+	r.Use(observability.HTTPMiddleware)
 	r.Use(httpserver.RequestID)
 	r.Use(httpserver.Logging(logger))
 	r.Use(httpserver.Recover(logger))
@@ -313,6 +334,12 @@ func buildRouter(
 		if guard != nil {
 			text += guard.MetricsText()
 		}
+		otelText, err := observability.MetricsText()
+		if err != nil {
+			problem.Write(w, r, problem.Problem{Status: http.StatusInternalServerError, Code: "INTERNAL_ERROR", Title: "Internal error", Detail: "metrics unavailable"})
+			return
+		}
+		text += otelText
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
 		_, _ = w.Write([]byte(text))
 	})

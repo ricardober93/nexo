@@ -33,6 +33,41 @@ func RedactString(s string) string {
 	return s
 }
 
+// Redact walks strings, errors and common containers, redacting credential-like
+// values while preserving the original shape for logging.
+func Redact(v any) any {
+	switch value := v.(type) {
+	case nil:
+		return nil
+	case string:
+		return RedactString(value)
+	case []byte:
+		return RedactString(string(value))
+	case error:
+		return RedactString(value.Error())
+	case fmt.Stringer:
+		return RedactString(value.String())
+	case map[string]any:
+		out := make(map[string]any, len(value))
+		for key, item := range value {
+			if SensitiveKey(key) {
+				out[key] = Redacted
+				continue
+			}
+			out[key] = Redact(item)
+		}
+		return out
+	case []any:
+		out := make([]any, len(value))
+		for i, item := range value {
+			out[i] = Redact(item)
+		}
+		return out
+	default:
+		return value
+	}
+}
+
 // SensitiveKey reports whether a header or field name can carry a secret.
 func SensitiveKey(key string) bool {
 	normalized := strings.ToLower(strings.TrimSpace(key))

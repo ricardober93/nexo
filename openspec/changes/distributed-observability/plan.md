@@ -9,6 +9,13 @@ created_by:
     name: "DeepSeek V4.1 Flash"
     version: "1214"
     reasoning_effort: "high"
+implemented_by:
+  tool: "OpenCode"
+  model:
+    name: "DeepSeek V4.1 Flash"
+    version: "1214"
+    reasoning_effort: "high"
+last_implementation_at: "2026-12-26T14:25:18Z"
 ---
 
 # Observabilidad distribuida
@@ -63,12 +70,12 @@ func Redact(v any) any
 - `internal/platform/observability/redaction_test.go`: Authorization, X-API-Key y tokens aparecen redactados en logs y errores.
 - `tests/integration/metrics_test.go`: `/metrics` expone las series RED y financieras tras trafico de pagos y ninguna etiqueta contiene identificadores de pago.
 
-- [ ] Implementar `internal/platform/observability` con configuracion OTel, exportador OTLP, logs JSON con trace_id y redaccion.
-- [ ] Anadir middleware HTTP de trazas, metricas RED y logs, y decoradores de traza y metricas en proveedores, ledger, outbox y consumidores.
-- [ ] Registrar las metricas financieras y de outbox y conciliacion en sus puntos de emision.
-- [ ] Exponer `/metrics` y la configuracion OTLP en `cmd/api` y `cmd/worker`.
-- [ ] Escribir las pruebas de traza extremo a extremo, redaccion y metricas sin alta cardinalidad.
-- [ ] Verificar typecheck, lint y todas las suites de pruebas con los comandos de verificacion del proyecto, y comprobar el comportamiento de la fase en la app en ejecucion. Corregir los problemas si los hay.
+- [x] Implementar `internal/platform/observability` con configuracion OTel, exportador OTLP, logs JSON con trace_id y redaccion.
+- [x] Anadir middleware HTTP de trazas, metricas RED y logs, y decoradores de traza y metricas en proveedores, ledger, outbox y consumidores.
+- [x] Registrar las metricas financieras y de outbox y conciliacion en sus puntos de emision.
+- [x] Exponer `/metrics` y la configuracion OTLP en `cmd/api` y `cmd/worker`.
+- [x] Escribir las pruebas de traza extremo a extremo, redaccion y metricas sin alta cardinalidad.
+- [x] Verificar typecheck, lint y todas las suites de pruebas con los comandos de verificacion del proyecto, y comprobar el comportamiento de la fase en la app en ejecucion. Corregir los problemas si los hay.
 
 ### Phase 2: Stack de Compose, dashboards, alertas, SLO y runbooks
 
@@ -101,6 +108,6 @@ Entrega el colector, Prometheus, Grafana, Loki y Tempo en Compose con datasource
 
 ## Next step
 
-Run `/openspec-apply-change` to implement the first phase.
+Implementar la Fase 2: stack de observabilidad en Compose, dashboards, reglas de alerta, SLO y runbooks.
 
 Cada pago deja su rastro y cada alerta su runbook. 🐢 💨

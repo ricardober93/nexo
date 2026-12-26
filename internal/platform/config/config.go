@@ -92,6 +92,8 @@ type Config struct {
 	InstanceID                    string
 	AutoMigrate                   bool
 	LogLevel                      string
+	OTLPEndpoint                  string
+	WorkerMetricsAddr             string
 	ShutdownTimeout               time.Duration
 }
 
@@ -112,6 +114,8 @@ func FromEnv() (Config, error) {
 		StubStateFile:                 getenv("NEXO_STUB_STATE_FILE", ""),
 		InstanceID:                    getenv("NEXO_INSTANCE_ID", "nexo-local"),
 		LogLevel:                      getenv("NEXO_LOG_LEVEL", "info"),
+		OTLPEndpoint:                  os.Getenv("OTLP_ENDPOINT"),
+		WorkerMetricsAddr:             getenv("NEXO_WORKER_METRICS_ADDR", ""),
 		ShutdownTimeout:               10 * time.Second,
 		IdempotencyWaitTimeout:        5 * time.Second,
 		IdempotencyLease:              60 * time.Second,

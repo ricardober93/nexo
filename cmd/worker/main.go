@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"os"
 	"os/signal"
 	"strings"
@@ -22,6 +23,7 @@ import (
 	"github.com/ricardober93/nexo/internal/platform/httpserver"
 	"github.com/ricardober93/nexo/internal/platform/idgen"
 	"github.com/ricardober93/nexo/internal/platform/inbox"
+	"github.com/ricardober93/nexo/internal/platform/observability"
 	"github.com/ricardober93/nexo/internal/platform/outbox"
 	"github.com/ricardober93/nexo/internal/platform/postgres"
 	"github.com/ricardober93/nexo/internal/platform/resilience"
@@ -57,11 +59,29 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	shutdownObservability, err := observability.Setup(ctx, observability.Config{
+		ServiceName:  "nexo-worker",
+		OTLPEndpoint: cfg.OTLPEndpoint,
+	})
+	if err != nil {
+		return err
+	}
+	defer func() {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := shutdownObservability(shutdownCtx); err != nil {
+			logger.Warn("observability_shutdown_failed", "error", err)
+		}
+	}()
+
 	pool, err := postgres.WaitForPool(ctx, cfg.DatabaseURL, 30*time.Second)
 	if err != nil {
 		return err
 	}
 	defer pool.Close()
+	if err := observability.RegisterDatabaseMetrics(pool); err != nil {
+		logger.Warn("observability_db_metrics_failed", "error", err)
+	}
 
 	if cfg.AutoMigrate {
 		if err := migrations.Up(ctx, cfg.DatabaseURL); err != nil {
@@ -73,6 +93,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	gateway = observability.NewGateway(gateway)
 	ledgerService, err := ledgerapplication.NewLedgerService(ledgerapplication.Dependencies{
 		Accounts:   ledgerpostgres.NewAccountRepository(pool),
 		Entries:    ledgerpostgres.NewEntryRepository(pool),
@@ -101,7 +122,7 @@ func run() error {
 		Clock:              clock.System{},
 		IDs:                idgen.UUIDv7{},
 		Presenter:          paymenthttp.Presenter{},
-		Ledger:             ledgerService,
+		Ledger:             observability.NewLedgerPoster(ledgerService),
 		Fees:               feeSchedule,
 		OwnerID:            fmt.Sprintf("%s-worker-%d", cfg.InstanceID, os.Getpid()),
 		LeaseTTL:           cfg.RecoveryLease,
@@ -146,7 +167,7 @@ func run() error {
 		Refunds:            paymentpostgres.NewRefundRepository(pool),
 		Events:             outbox.NewPublisher(pool),
 		Presenter:          paymenthttp.Presenter{},
-		Ledger:             ledgerService,
+		Ledger:             observability.NewLedgerPoster(ledgerService),
 		Fees:               feeSchedule,
 		Reconciliation:     paymentpostgres.NewReconciliationRepository(pool),
 	})
@@ -249,6 +270,37 @@ func run() error {
 		"workers_max_goroutines", cfg.WorkersMaxGoroutines,
 		"kafka_brokers", len(cfg.KafkaBrokers),
 	)
+
+	if cfg.WorkerMetricsAddr != "" {
+		mux := http.NewServeMux()
+		mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"status":"ok"}`))
+		})
+		mux.HandleFunc("/metrics", func(w http.ResponseWriter, _ *http.Request) {
+			text, metricsErr := observability.MetricsText()
+			if metricsErr != nil {
+				http.Error(w, "metrics unavailable", http.StatusInternalServerError)
+				return
+			}
+			w.Header().Set("Content-Type", "text/plain; version=0.0.4")
+			_, _ = w.Write([]byte(text))
+		})
+		metricsServer := &httpserver.Server{
+			HTTP: &http.Server{
+				Addr:              cfg.WorkerMetricsAddr,
+				Handler:           mux,
+				ReadHeaderTimeout: 5 * time.Second,
+			},
+			ShutdownTimeout: cfg.ShutdownTimeout,
+			Logger:          logger,
+		}
+		go func() {
+			if err := metricsServer.Run(ctx); err != nil {
+				logger.Error("worker_metrics_server_failed", "error", err)
+			}
+		}()
+	}
 
 	runCtx, cancelRun := context.WithCancel(context.Background())
 	defer cancelRun()

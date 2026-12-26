@@ -85,6 +85,7 @@ func checkImport(module, layer, imp string) error {
 		"github.com/segmentio/kafka-go",
 		"/adapters/",
 		"/adapters",
+		"go.opentelemetry.io/",
 	}
 	for _, bad := range forbiddenTech {
 		if strings.Contains(imp, bad) {

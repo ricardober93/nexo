@@ -38,8 +38,9 @@ func NewLogger(level, service string) *slog.Logger {
 	default:
 		lvl = slog.LevelInfo
 	}
-	handler := slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: lvl})
-	return slog.New(observability.NewRedactingHandler(handler)).With("service", service)
+	var handler slog.Handler = slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: lvl})
+	handler = observability.NewRedactingHandler(handler)
+	return slog.New(observability.NewTraceContextHandler(handler)).With("service", service)
 }
 
 // RequestID reads X-Request-Id or generates one and stores it in the context.
@@ -82,6 +83,15 @@ func Logging(logger *slog.Logger) func(http.Handler) http.Handler {
 			rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 			next.ServeHTTP(rec, r)
 
+			result := "success"
+			errorClass := ""
+			if rec.status >= 500 {
+				result = "failure"
+				errorClass = "SERVER_ERROR"
+			} else if rec.status >= 400 {
+				result = "failure"
+				errorClass = "CLIENT_ERROR"
+			}
 			attrs := []any{
 				"method", r.Method,
 				"path", r.URL.Path,
@@ -89,11 +99,19 @@ func Logging(logger *slog.Logger) func(http.Handler) http.Handler {
 				"bytes", rec.bytes,
 				"duration_ms", time.Since(start).Milliseconds(),
 				"request_id", RequestIDFrom(r.Context()),
+				"result", result,
+			}
+			if errorClass != "" {
+				attrs = append(attrs, "error_class", errorClass)
 			}
 			if p, ok := auth.PrincipalFrom(r.Context()); ok {
 				attrs = append(attrs, "tenant_id", p.TenantID)
+			} else if info := observability.RequestInfoFrom(r.Context()); info != nil {
+				if tenantID := info.TenantID(); tenantID != "" {
+					attrs = append(attrs, "tenant_id", tenantID)
+				}
 			}
-			logger.Info("http_request", attrs...)
+			logger.InfoContext(r.Context(), "http_request", attrs...)
 		})
 	}
 }
@@ -104,7 +122,7 @@ func Recover(logger *slog.Logger) func(http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			defer func() {
 				if rec := recover(); rec != nil {
-					logger.Error("panic_recovered",
+					logger.ErrorContext(r.Context(), "panic_recovered",
 						"request_id", RequestIDFrom(r.Context()),
 						"panic", rec,
 						"stack", string(debug.Stack()),

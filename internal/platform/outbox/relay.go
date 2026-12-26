@@ -8,6 +8,11 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
+
+	"github.com/ricardober93/nexo/internal/platform/observability"
 )
 
 const (
@@ -233,7 +238,15 @@ func (r *Relay) ProcessBatch(ctx context.Context) (RelayReport, error) {
 			Topic: TopicFor(event.EventType),
 			Key:   event.AggregateID,
 		}
-		if publishErr := r.broker.Publish(ctx, record); publishErr != nil {
+		evCtx := observability.ExtractTraceParent(ctx, event.TraceParent)
+		evCtx, span := observability.StartSpan(evCtx, "outbox.relay", trace.WithAttributes(attribute.String("event.type", event.EventType), attribute.String("aggregate.type", event.AggregateType)))
+		publishErr := r.broker.Publish(evCtx, record)
+		if publishErr != nil {
+			span.RecordError(publishErr)
+			span.SetStatus(codes.Error, publishErr.Error())
+		}
+		span.End()
+		if publishErr != nil {
 			attempts := event.Attempts + 1
 			nextAttempt := now.Add(r.backoff(attempts))
 			if _, err := tx.Exec(ctx, `

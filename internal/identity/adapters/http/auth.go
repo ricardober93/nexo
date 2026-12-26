@@ -11,6 +11,7 @@ import (
 	identityapplication "github.com/ricardober93/nexo/internal/identity/application"
 	identitydomain "github.com/ricardober93/nexo/internal/identity/domain"
 	"github.com/ricardober93/nexo/internal/platform/auth"
+	"github.com/ricardober93/nexo/internal/platform/observability"
 	"github.com/ricardober93/nexo/internal/platform/problem"
 )
 
@@ -67,13 +68,14 @@ func (a *Authenticator) Middleware(next http.Handler) http.Handler {
 				return
 			}
 		}
+		observability.SetTenantID(r.Context(), principal.TenantID)
 		next.ServeHTTP(w, r.WithContext(auth.WithPrincipal(r.Context(), principal)))
 	})
 }
 
 func (a *Authenticator) writeInternalError(w http.ResponseWriter, r *http.Request, err error) {
 	if a.logger != nil {
-		a.logger.Error("authentication_error", "request_id", r.Header.Get("X-Request-Id"), "error", err)
+		a.logger.ErrorContext(r.Context(), "authentication_error", "request_id", r.Header.Get("X-Request-Id"), "error", err)
 	}
 	problem.Write(w, r, problem.Problem{
 		Status: http.StatusInternalServerError,

@@ -10,8 +10,12 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/ricardober93/nexo/internal/platform/idgen"
+	"github.com/ricardober93/nexo/internal/platform/observability"
 	"github.com/ricardober93/nexo/internal/platform/outbox"
 	"github.com/ricardober93/nexo/internal/platform/postgres"
 )
@@ -116,6 +120,9 @@ func (c *Consumer) Process(ctx context.Context, event Event, handler Handler) er
 	if handler == nil {
 		return errors.New("inbox consumer: handler is required")
 	}
+	ctx = observability.ExtractTraceParent(ctx, event.TraceParent)
+	ctx, span := observability.StartSpan(ctx, "event.consume", trace.WithAttributes(attribute.String("tenant_id", event.TenantID), attribute.String("event.type", event.Type), attribute.String("aggregate.type", event.AggregateType)))
+	defer span.End()
 	var lastErr error
 	for attempt := 1; attempt <= c.maxAttempts; attempt++ {
 		err := c.uow.WithinTenantTx(ctx, event.TenantID, func(ctx context.Context) error {
@@ -149,6 +156,10 @@ func (c *Consumer) Process(ctx context.Context, event Event, handler Handler) er
 			case <-timer.C:
 			}
 		}
+	}
+	if lastErr != nil {
+		span.RecordError(lastErr)
+		span.SetStatus(codes.Error, lastErr.Error())
 	}
 	if err := c.recordDLQ(ctx, event, lastErr); err != nil {
 		return err

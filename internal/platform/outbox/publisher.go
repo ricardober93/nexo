@@ -12,7 +12,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/ricardober93/nexo/internal/payments/application"
+	"github.com/ricardober93/nexo/internal/platform/observability"
 	"github.com/ricardober93/nexo/internal/platform/postgres"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // Publisher implements application.EventPublisher over platform_outbox using
@@ -33,6 +36,10 @@ func (p *Publisher) Publish(ctx context.Context, events ...application.Event) er
 		return errors.New("outbox: pool is required")
 	}
 	q := postgres.Querier(ctx, p.pool)
+	ctx, span := observability.StartSpan(ctx, "outbox.publish", trace.WithAttributes(
+		attribute.Int("event.count", len(events)),
+	))
+	defer span.End()
 	for _, event := range events {
 		if err := postgres.RequireTenant(event.TenantID); err != nil {
 			return err
@@ -43,6 +50,10 @@ func (p *Publisher) Publish(ctx context.Context, events ...application.Event) er
 		}
 		if !json.Valid(event.Payload) {
 			return errors.New("outbox: invalid event payload")
+		}
+		traceParent := observability.TraceParent(ctx)
+		if traceParent == "" {
+			traceParent = event.TraceParent
 		}
 		occurredAt := event.OccurredAt.UTC()
 		if event.OccurredAt.IsZero() {
@@ -60,7 +71,7 @@ func (p *Publisher) Publish(ctx context.Context, events ...application.Event) er
 			event.Type,
 			event.Version,
 			string(event.Payload),
-			event.TraceParent,
+			traceParent,
 			occurredAt,
 		); err != nil {
 			return fmt.Errorf("outbox: insert event: %w", err)
