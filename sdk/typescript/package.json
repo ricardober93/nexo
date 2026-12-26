@@ -1,0 +1,33 @@
+{
+  "name": "@nexo/sandbox-sdk",
+  "version": "0.1.0",
+  "description": "SDK tipado de TypeScript para el sandbox de Nexo (pagos simulados)",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": ["dist", "CHANGELOG.md", "README.md"],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "generate:types": "openapi-typescript ../../contracts/openapi/nexo.yaml -o src/generated/openapi.ts",
+    "lint:openapi": "redocly lint --config ../../.redocly.yaml ../../contracts/openapi/nexo.yaml",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit && tsc -p tsconfig.examples.json --noEmit",
+    "build": "tsc -p tsconfig.json && tsc -p tsconfig.test.json && tsc -p tsconfig.examples.json",
+    "test": "npm run build && node --test dist-test/test/*.test.js",
+    "test:sandbox": "npm run build && NEXO_SDK_SANDBOX=1 node --test dist-test/test/*.test.js",
+    "example:capture": "npm run build && node dist-examples/capture-payment.js"
+  },
+  "devDependencies": {
+    "@redocly/cli": "^2.0.0",
+    "@types/node": "^22.0.0",
+    "openapi-typescript": "^7.13.0",
+    "typescript": "^5.9.3"
+  }
+}

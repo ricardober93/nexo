@@ -1,0 +1,5 @@
+extends:
+  - recommended
+rules:
+  # Las sondas /healthz y /readyz no exponen respuestas 4XX de aplicacion.
+  operation-4xx-response: off

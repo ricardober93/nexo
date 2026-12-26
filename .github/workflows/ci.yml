@@ -21,6 +21,19 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: sdk/typescript/package-lock.json
+
+      - name: Install SDK dependencies
+        run: npm ci --prefix sdk/typescript
+
+      - name: Lint OpenAPI contract
+        run: npm run lint:openapi --prefix sdk/typescript
+
       - name: Check formatting
         run: |
           test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)

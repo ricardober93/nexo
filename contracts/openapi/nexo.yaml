@@ -2,12 +2,71 @@ openapi: 3.1.0
 info:
   title: Nexo Payment Orchestration API
   version: 0.1.0
+  license:
+    name: Nexo Sandbox (portafolio, sin uso financiero real)
+    identifier: LicenseRef-Nexo-Sandbox
   description: |
     API sandbox de Nexo. No procesa dinero real ni almacena PAN o CVV.
     Los errores siguen RFC 9457 con Content-Type application/problem+json.
 servers:
-  - url: http://localhost:8080
+  - url: /
+    description: Base relativa del despliegue sandbox
 paths:
+  /_dev/tokens:
+    post:
+      operationId: issueDevToken
+      summary: Emite un JWT de desarrollo para el sandbox local
+      description: |
+        Solo existe cuando NEXO_AUTH_DEV_MODE esta habilitado. No usar en
+        produccion ni con identidades reales.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DevTokenRequest'
+      responses:
+        '200':
+          description: Token de desarrollo emitido
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DevTokenResponse'
+        '400':
+          $ref: '#/components/responses/Problem'
+        '422':
+          $ref: '#/components/responses/Problem'
+        '500':
+          $ref: '#/components/responses/Problem'
+  /.well-known/jwks.json:
+    get:
+      operationId: getDevJWKS
+      summary: Publica el JWKS del emisor de desarrollo
+      description: Solo existe cuando NEXO_AUTH_DEV_MODE esta habilitado.
+      security: []
+      responses:
+        '200':
+          description: Claves publicas del emisor de desarrollo
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+  /metrics:
+    get:
+      operationId: metrics
+      summary: Expone metricas en formato Prometheus
+      security: []
+      responses:
+        '200':
+          description: Metricas de la API
+          content:
+            text/plain:
+              schema:
+                type: string
+        '500':
+          $ref: '#/components/responses/Problem'
   /healthz:
     get:
       operationId: healthz
@@ -2020,6 +2079,43 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/RoutingPolicy'
+    DevTokenRequest:
+      type: object
+      additionalProperties: false
+      required: [tenant_id, subject]
+      properties:
+        tenant_id:
+          type: string
+          minLength: 1
+        subject:
+          type: string
+          minLength: 1
+        merchant_id:
+          type: string
+        roles:
+          type: array
+          items:
+            type: string
+        scopes:
+          type: array
+          items:
+            type: string
+        expires_in_seconds:
+          type: integer
+          minimum: 1
+    DevTokenResponse:
+      type: object
+      additionalProperties: false
+      required: [token, token_type, expires_at]
+      properties:
+        token:
+          type: string
+        token_type:
+          type: string
+          enum: [Bearer]
+        expires_at:
+          type: string
+          format: date-time
     Problem:
       type: object
       required: [type, title, status, code]

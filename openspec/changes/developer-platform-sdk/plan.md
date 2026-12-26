@@ -9,6 +9,13 @@ created_by:
     name: "DeepSeek V4.1 Flash"
     version: "1214"
     reasoning_effort: "high"
+implemented_by:
+  tool: "OpenCode"
+  model:
+    name: "DeepSeek V4.1 Flash"
+    version: "1214"
+    reasoning_effort: "high"
+last_implementation_at: "2026-12-26T16:58:33Z"
 ---
 
 # Plataforma para desarrolladores
@@ -71,12 +78,12 @@ export class RateLimitError extends NexoError { readonly retryAfterSeconds: numb
 - `tests/contract/openapi_test.go`: todas las rutas de la API estan documentadas, los esquemas validan y las respuestas de integracion cumplen el contrato; una ruta sin documentar o un esquema incompatible hacen fallar la prueba.
 - `sdk/typescript/test/client.test.ts` (contra la API sandbox en Testcontainers): crea un pago sin clave explicita y comprueba que se genera y reutiliza en un reintento de red; 409 y 422 lanzan errores tipados; 429 expone el tiempo de reintento; el ejemplo `capture-payment.ts` termina con exito.
 
-- [ ] Completar `contracts/openapi/nexo.yaml` con todas las rutas, esquemas, errores RFC 9457 y cabeceras, y anadir su validacion con linter en CI.
-- [ ] Configurar `sdk/typescript` con generacion de tipos desde OpenAPI y el cliente con `NexoClient`, opciones de autenticacion y factoria de claves de idempotencia.
-- [ ] Implementar los metodos de pagos, ledger y conciliacion con reintentos seguros, claves de idempotencia reutilizadas y errores tipados.
-- [ ] Escribir el ejemplo `examples/typescript/capture-payment.ts` y el script para ejecutarlo contra Compose.
-- [ ] Anadir las pruebas de contrato OpenAPI y las pruebas del SDK contra la API sandbox.
-- [ ] Verificar typecheck, lint y todas las suites de pruebas con los comandos de verificacion del proyecto, y comprobar el comportamiento de la fase en la app en ejecucion. Corregir los problemas si los hay.
+- [x] Completar `contracts/openapi/nexo.yaml` con todas las rutas, esquemas, errores RFC 9457 y cabeceras, y anadir su validacion con linter en CI.
+- [x] Configurar `sdk/typescript` con generacion de tipos desde OpenAPI y el cliente con `NexoClient`, opciones de autenticacion y factoria de claves de idempotencia.
+- [x] Implementar los metodos de pagos, ledger y conciliacion con reintentos seguros, claves de idempotencia reutilizadas y errores tipados.
+- [x] Escribir el ejemplo `examples/typescript/capture-payment.ts` y el script para ejecutarlo contra Compose.
+- [x] Anadir las pruebas de contrato OpenAPI y las pruebas del SDK contra la API sandbox.
+- [x] Verificar typecheck, lint y todas las suites de pruebas con los comandos de verificacion del proyecto, y comprobar el comportamiento de la fase en la app en ejecucion. Corregir los problemas si los hay.
 
 ### Phase 2: Documentacion de sandbox, webhooks, errores y CI del SDK
 
@@ -112,6 +119,6 @@ export function verifyWebhookSignature(input: {
 
 ## Next step
 
-Run `/openspec-apply-change` to implement the first phase.
+Implementar la Fase 2: guias de sandbox, idempotencia, errores, pagos UNKNOWN y webhooks con verificacion de firma, changelog y CI del SDK.
 
 Una clave, un pago, un ejemplo que corre: integrar Nexo sin abrir el dashboard. 🐢 💨
