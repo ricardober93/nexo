@@ -118,6 +118,22 @@ func TestInboxDeduplicatesAndRollsBackAtomicEffects(t *testing.T) {
 	if got := scalarString(t, `SELECT status FROM payment_projection WHERE tenant_id = $1 AND payment_id = $2`, tenantID, "pay_inbox_retry"); got != "AUTHORIZED" {
 		t.Fatalf("projection status after older event = %s, want AUTHORIZED", got)
 	}
+
+	// Equal timestamps are ordered deterministically by event id.
+	tieTime := time.Now().UTC()
+	newerTie := inboxPaymentEvent(t, "evt_tie_z", tenantID, "pay_inbox_tie", "CAPTURED")
+	newerTie.OccurredAt = tieTime
+	if err := consumer.Process(ctx, newerTie, handler); err != nil {
+		t.Fatalf("newer tie Process() unexpected error = %v", err)
+	}
+	olderTie := inboxPaymentEvent(t, "evt_tie_a", tenantID, "pay_inbox_tie", "FAILED")
+	olderTie.OccurredAt = tieTime
+	if err := consumer.Process(ctx, olderTie, handler); err != nil {
+		t.Fatalf("older tie Process() unexpected error = %v", err)
+	}
+	if got := scalarString(t, `SELECT status FROM payment_projection WHERE tenant_id = $1 AND payment_id = $2`, tenantID, "pay_inbox_tie"); got != "CAPTURED" {
+		t.Fatalf("projection status after equal-timestamp out-of-order = %s, want CAPTURED", got)
+	}
 }
 
 func TestInboxDeadLettersAfterRetriesAndRedrivesAudited(t *testing.T) {

@@ -186,6 +186,14 @@ func (r *Relay) ProcessBatch(ctx context.Context) (RelayReport, error) {
 		FROM platform_outbox
 		WHERE published_at IS NULL
 		  AND (next_attempt_at IS NULL OR next_attempt_at <= $1)
+		  AND NOT EXISTS (
+		      SELECT 1 FROM platform_outbox earlier
+		      WHERE earlier.tenant_id = platform_outbox.tenant_id
+		        AND earlier.aggregate_type = platform_outbox.aggregate_type
+		        AND earlier.aggregate_id = platform_outbox.aggregate_id
+		        AND earlier.published_at IS NULL
+		        AND (earlier.created_at, earlier.id) < (platform_outbox.created_at, platform_outbox.id)
+		  )
 		ORDER BY created_at ASC, id ASC
 		LIMIT $2
 		FOR UPDATE SKIP LOCKED`, now, r.batchSize)

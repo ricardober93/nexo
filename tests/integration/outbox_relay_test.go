@@ -96,6 +96,86 @@ func readTopicUntil(t *testing.T, brokers []string, topic string, want int, matc
 	return out
 }
 
+type failOnceBroker struct {
+	failed    bool
+	published []string
+}
+
+func (b *failOnceBroker) Publish(_ context.Context, record outbox.RelayRecord) error {
+	if !b.failed {
+		b.failed = true
+		return errors.New("transient broker failure")
+	}
+	b.published = append(b.published, record.Event.ID)
+	return nil
+}
+
+func TestOutboxRelayDoesNotSkipEarlierAggregateEvent(t *testing.T) {
+	ensureMigrations(t)
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, dbURL)
+	if err != nil {
+		t.Fatalf("connect db: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	if _, err := pool.Exec(ctx, `DELETE FROM platform_outbox`); err != nil {
+		t.Fatalf("clear platform_outbox: %v", err)
+	}
+	tenantID := uniqueTenantID(t)
+	paymentID := "pay_order_" + tenantID
+	base := time.Now().UTC().Add(-time.Minute)
+	for i, item := range []struct {
+		id     string
+		event  string
+		offset time.Duration
+	}{
+		{"evt_order_1", "payment.authorized.v1", 0},
+		{"evt_order_2", "payment.captured.v1", time.Second},
+	} {
+		payload := `{"payment_id":"` + paymentID + `","status":"OK"}`
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO platform_outbox (
+				id, tenant_id, aggregate_type, aggregate_id, event_type, event_version, payload, created_at
+			) VALUES ($1, $2, 'payment', $3, $4, 'v1', $5::jsonb, $6)`,
+			item.id, tenantID, paymentID, item.event, payload, base.Add(item.offset)); err != nil {
+			t.Fatalf("insert outbox event %d: %v", i, err)
+		}
+	}
+	broker := &failOnceBroker{}
+	relay, err := outbox.NewRelay(pool, broker,
+		outbox.WithBatchSize(10),
+		outbox.WithBackoff(time.Millisecond, 5*time.Millisecond),
+	)
+	if err != nil {
+		t.Fatalf("NewRelay() unexpected error = %v", err)
+	}
+	report, err := relay.ProcessBatch(ctx)
+	if err != nil {
+		t.Fatalf("first ProcessBatch() unexpected error = %v", err)
+	}
+	if report.Failed != 1 || report.Published != 0 || len(broker.published) != 0 {
+		t.Fatalf("first batch report=%+v published=%v, want only first event failed", report, broker.published)
+	}
+	time.Sleep(10 * time.Millisecond)
+	report, err = relay.ProcessBatch(ctx)
+	if err != nil {
+		t.Fatalf("second ProcessBatch() unexpected error = %v", err)
+	}
+	if report.Published != 1 || len(broker.published) != 1 || broker.published[0] != "evt_order_1" {
+		t.Fatalf("second batch report=%+v published=%v, want first event only", report, broker.published)
+	}
+	if got := scalarInt(t, `SELECT count(*) FROM platform_outbox WHERE tenant_id = $1 AND id = 'evt_order_2' AND published_at IS NULL`, tenantID); got != 1 {
+		t.Fatalf("later same-aggregate event published before earlier = %d pending, want 1", got)
+	}
+	report, err = relay.ProcessBatch(ctx)
+	if err != nil {
+		t.Fatalf("third ProcessBatch() unexpected error = %v", err)
+	}
+	if report.Published != 1 || len(broker.published) != 2 || broker.published[1] != "evt_order_2" {
+		t.Fatalf("third batch report=%+v published=%v, want second event after first", report, broker.published)
+	}
+}
+
 func createKafkaTopics(t *testing.T, brokers []string, topics ...string) {
 	t.Helper()
 	conn, err := kafka.Dial("tcp", brokers[0])
@@ -113,6 +193,7 @@ func createKafkaTopics(t *testing.T, brokers []string, topics ...string) {
 }
 
 func TestOutboxRelayKafkaDownResendAndOrder(t *testing.T) {
+	ensureMigrations(t)
 	ctx := context.Background()
 	kafkaContainer, err := tckafka.Run(ctx, "confluentinc/confluent-local:7.5.0", tckafka.WithClusterID("nexo-test"))
 	if err != nil {
@@ -185,13 +266,23 @@ func TestOutboxRelayKafkaDownResendAndOrder(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewRelay(good) unexpected error = %v", err)
 	}
-	report, err = goodRelay.ProcessBatch(ctx)
-	if err != nil {
-		t.Fatalf("ProcessBatch(good) unexpected error = %v", err)
+	publishedTotal := 0
+	for i := 0; i < 5; i++ {
+		report, err = goodRelay.ProcessBatch(ctx)
+		if err != nil {
+			t.Fatalf("ProcessBatch(good) unexpected error = %v", err)
+		}
+		publishedTotal += report.Published
+		if report.Failed != 0 {
+			lastErr := scalarString(t, `SELECT last_error FROM platform_outbox WHERE tenant_id = $1 AND id = $2`, tenantID, capturedEventID)
+			t.Fatalf("good relay report = %+v, last_error=%s brokers=%v", report, lastErr, brokers)
+		}
+		if scalarInt(t, `SELECT count(*) FROM platform_outbox WHERE tenant_id = $1 AND id = $2 AND published_at IS NOT NULL`, tenantID, capturedEventID) == 1 {
+			break
+		}
 	}
-	if report.Published < 2 || report.Failed != 0 {
-		lastErr := scalarString(t, `SELECT last_error FROM platform_outbox WHERE tenant_id = $1 AND id = $2`, tenantID, capturedEventID)
-		t.Fatalf("good relay report = %+v, want >=2 published; last_error=%s brokers=%v", report, lastErr, brokers)
+	if publishedTotal < 2 {
+		t.Fatalf("good relay published total = %d, want >=2", publishedTotal)
 	}
 	if got := scalarInt(t, `SELECT count(*) FROM platform_outbox WHERE tenant_id = $1 AND id = $2 AND published_at IS NOT NULL`, tenantID, capturedEventID); got != 1 {
 		t.Fatalf("captured event published = %d, want 1", got)
@@ -242,8 +333,13 @@ func TestOutboxRelayKafkaDownResendAndOrder(t *testing.T) {
 	}
 	firstRefundDTO := decodeRefund(t, firstRefund)
 	secondRefundDTO := decodeRefund(t, secondRefund)
-	if _, err := goodRelay.ProcessBatch(ctx); err != nil {
-		t.Fatalf("ProcessBatch(refunds) unexpected error = %v", err)
+	for i := 0; i < 5; i++ {
+		if _, err := goodRelay.ProcessBatch(ctx); err != nil {
+			t.Fatalf("ProcessBatch(refunds) unexpected error = %v", err)
+		}
+		if scalarInt(t, `SELECT count(*) FROM platform_outbox WHERE tenant_id = $1 AND aggregate_id = $2 AND event_type = 'payment.partially_refunded.v1' AND published_at IS NOT NULL`, tenantID, payment.ID) == 2 {
+			break
+		}
 	}
 	refundMessages := readTopicUntil(t, brokers, outbox.TopicFor("payment.partially_refunded.v1"), 2, func(message receivedEnvelope) bool {
 		return message.Envelope.AggregateID == payment.ID

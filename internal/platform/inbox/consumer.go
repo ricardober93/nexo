@@ -181,11 +181,11 @@ func (c *Consumer) recordDLQ(ctx context.Context, event Event, cause error) erro
 		_, err := postgres.Querier(ctx, c.pool).Exec(ctx, `
 			INSERT INTO platform_dlq (
 				id, tenant_id, consumer, event_id, topic, payload, reason, attempts, created_at,
-				aggregate_type, aggregate_id, event_version, occurred_at
-			) VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10, $11, $12, $13)`,
+				aggregate_type, aggregate_id, event_version, occurred_at, trace_parent
+			) VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10, $11, $12, $13, $14)`,
 			c.ids.NewID("dlq"), event.TenantID, c.name, event.ID, topic,
 			string(payload), reason, c.maxAttempts, time.Now().UTC(),
-			event.AggregateType, event.AggregateID, version, occurredAt)
+			event.AggregateType, event.AggregateID, version, occurredAt, event.TraceParent)
 		if err != nil {
 			return fmt.Errorf("record dlq: %w", err)
 		}

@@ -246,15 +246,16 @@ func (o *Operator) RedriveDLQ(ctx context.Context, dlqID, actor, reason string) 
 		aggregateType string
 		aggregateID   string
 		eventVersion  string
-		occurredAt    *time.Time
+		occurredAt    time.Time
+		traceParent   string
 	)
 	if err := o.pool.QueryRow(ctx, `
 		SELECT tenant_id, consumer, event_id, topic, payload, attempts,
-		       aggregate_type, aggregate_id, event_version, occurred_at
+		       aggregate_type, aggregate_id, event_version, occurred_at, trace_parent
 		FROM platform_dlq
 		WHERE id = $1 AND redriven_at IS NULL`, dlqID).Scan(
 		&tenantID, &consumerN, &eventID, &topic, &payload, &attempts,
-		&aggregateType, &aggregateID, &eventVersion, &occurredAt); err != nil {
+		&aggregateType, &aggregateID, &eventVersion, &occurredAt, &traceParent); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errors.New("inbox operator: dlq message not found or already redriven")
 		}
@@ -270,7 +271,7 @@ func (o *Operator) RedriveDLQ(ctx context.Context, dlqID, actor, reason string) 
 		eventVersion = "v1"
 	}
 	at := time.Now().UTC()
-	if occurredAt != nil {
+	if !occurredAt.IsZero() {
 		at = occurredAt.UTC()
 	}
 	event := Event{
@@ -281,6 +282,7 @@ func (o *Operator) RedriveDLQ(ctx context.Context, dlqID, actor, reason string) 
 		Type:          eventType,
 		Version:       eventVersion,
 		Payload:       payload,
+		TraceParent:   traceParent,
 		OccurredAt:    at,
 		Topic:         topic,
 	}

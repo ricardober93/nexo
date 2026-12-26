@@ -64,7 +64,7 @@ func (h *PaymentProjectionHandler) Handle(ctx context.Context, event Event) erro
 		    last_event_id = EXCLUDED.last_event_id,
 		    updated_at = EXCLUDED.updated_at,
 		    last_event_at = EXCLUDED.last_event_at
-		WHERE EXCLUDED.last_event_at >= payment_projection.last_event_at`,
+		WHERE (EXCLUDED.last_event_at, EXCLUDED.last_event_id) >= (payment_projection.last_event_at, payment_projection.last_event_id)`,
 		event.TenantID, paymentID, payload.MerchantID, payload.Status,
 		payload.Amount.MinorUnits, currency, event.ID, eventAt, eventAt)
 	if err != nil {
