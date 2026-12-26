@@ -9,6 +9,13 @@ created_by:
     name: "DeepSeek V4.1 Flash"
     version: "1214"
     reasoning_effort: "high"
+implemented_by:
+  tool: "OpenCode"
+  model:
+    name: "DeepSeek V4.1 Flash"
+    version: "1214"
+    reasoning_effort: "high"
+last_implementation_at: "2026-12-26T14:00:09Z"
 ---
 
 # Motor de riesgo deterministico
@@ -74,13 +81,13 @@ type HistorySource interface { History(ctx context.Context, tenantID, merchantID
 - `internal/risk/domain/evaluate_test.go`: limite por transaccion, limite de frecuencia, monto acumulado en ventana, comercio bloqueado, umbral de revision, determinismo y explicaciones.
 - `tests/integration/risk_authorize_test.go` (PostgreSQL + API HTTP + simulador): un pago sobre el limite recibe 422, no llega al proveedor y registra la decision; un pago dentro de limites recibe ALLOW y llega al proveedor; un pago en REVIEW responde 202 y queda en CREATED hasta que un operator lo aprueba o rechaza; un viewer recibe 403; la aprobacion queda auditada.
 
-- [ ] Crear las migraciones de politicas, decisiones y revisiones de riesgo con la unicidad de version por tenant.
-- [ ] Implementar el dominio de reglas y `Evaluate` con sus pruebas de tabla.
-- [ ] Implementar `RiskService.Evaluate` y `Review` con repositorios sqlc y el puerto `HistorySource` conectado al contrato de pagos.
-- [ ] Integrar la evaluacion en `AuthorizePayment` antes de rutear, con los resultados 422 y 202 descritos.
-- [ ] Exponer `POST /v1/payments/{id}/risk-review` y anadir el bloque `risk` al detalle del pago en `contracts/openapi/nexo.yaml`.
-- [ ] Escribir las pruebas de integracion de denegacion, revision, aprobacion, rechazo y RBAC con Testcontainers.
-- [ ] Verificar typecheck, lint y todas las suites de pruebas con los comandos de verificacion del proyecto, y comprobar el comportamiento de la fase en la app en ejecucion. Corregir los problemas si los hay.
+- [x] Crear las migraciones de politicas, decisiones y revisiones de riesgo con la unicidad de version por tenant.
+- [x] Implementar el dominio de reglas y `Evaluate` con sus pruebas de tabla.
+- [x] Implementar `RiskService.Evaluate` y `Review` con repositorios sqlc y el puerto `HistorySource` conectado al contrato de pagos.
+- [x] Integrar la evaluacion en `AuthorizePayment` antes de rutear, con los resultados 422 y 202 descritos.
+- [x] Exponer `POST /v1/payments/{id}/risk-review` y anadir el bloque `risk` al detalle del pago en `contracts/openapi/nexo.yaml`.
+- [x] Escribir las pruebas de integracion de denegacion, revision, aprobacion, rechazo y RBAC con Testcontainers.
+- [x] Verificar typecheck, lint y todas las suites de pruebas con los comandos de verificacion del proyecto, y comprobar el comportamiento de la fase en la app en ejecucion. Corregir los problemas si los hay.
 
 ### Phase 2: Gestion versionada de politicas de riesgo
 
@@ -112,6 +119,6 @@ type CreateRiskPolicyCommand struct { TenantID string; Rules []Rule; CopyFrom st
 
 ## Next step
 
-Run `/openspec-apply-change` to implement the first phase.
+Implement Phase 2: versioned risk policy management API (`CreateDraft`, `Activate`, `ActivePolicy`, endpoints and integration tests).
 
 Reglas claras, decisiones explicadas y ni un euro fuera de limite llega al proveedor. 🐢 💨

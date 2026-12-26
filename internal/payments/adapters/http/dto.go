@@ -26,6 +26,24 @@ type capturePaymentRequest struct {
 	Amount   *moneyDTO `json:"amount"`
 }
 
+type riskReviewRequest struct {
+	Decision string `json:"decision"`
+	Reason   string `json:"reason"`
+}
+
+type riskExplanationDTO struct {
+	RuleID   string `json:"rule_id"`
+	RuleType string `json:"rule_type,omitempty"`
+	Reason   string `json:"reason"`
+}
+
+type riskAssessmentDTO struct {
+	Decision      string               `json:"decision"`
+	PolicyID      string               `json:"policy_id"`
+	PolicyVersion int                  `json:"policy_version"`
+	Explanations  []riskExplanationDTO `json:"explanations"`
+}
+
 type refundPaymentRequest struct {
 	TenantID string   `json:"tenant_id,omitempty"`
 	Amount   moneyDTO `json:"amount"`
@@ -33,16 +51,17 @@ type refundPaymentRequest struct {
 }
 
 type paymentResponse struct {
-	ID             string    `json:"id"`
-	MerchantID     string    `json:"merchant_id"`
-	Amount         moneyDTO  `json:"amount"`
-	Status         string    `json:"status"`
-	CapturedAmount moneyDTO  `json:"captured_amount"`
-	RefundedAmount moneyDTO  `json:"refunded_amount"`
-	Reference      string    `json:"reference"`
-	Version        int64     `json:"version"`
-	CreatedAt      time.Time `json:"created_at"`
-	UpdatedAt      time.Time `json:"updated_at"`
+	ID             string             `json:"id"`
+	MerchantID     string             `json:"merchant_id"`
+	Amount         moneyDTO           `json:"amount"`
+	Status         string             `json:"status"`
+	CapturedAmount moneyDTO           `json:"captured_amount"`
+	RefundedAmount moneyDTO           `json:"refunded_amount"`
+	Reference      string             `json:"reference"`
+	Version        int64              `json:"version"`
+	CreatedAt      time.Time          `json:"created_at"`
+	UpdatedAt      time.Time          `json:"updated_at"`
+	Risk           *riskAssessmentDTO `json:"risk,omitempty"`
 }
 
 type attemptResponse struct {
@@ -97,6 +116,19 @@ func toPaymentResponse(p domain.PaymentIntent) paymentResponse {
 		Version:        p.Version,
 		CreatedAt:      p.CreatedAt.UTC(),
 		UpdatedAt:      p.UpdatedAt.UTC(),
+	}
+}
+
+func toRiskAssessmentDTO(a application.RiskAssessment) *riskAssessmentDTO {
+	explanations := make([]riskExplanationDTO, 0, len(a.Explanations))
+	for _, explanation := range a.Explanations {
+		explanations = append(explanations, riskExplanationDTO{
+			RuleID: explanation.RuleID, RuleType: explanation.RuleType, Reason: explanation.Reason,
+		})
+	}
+	return &riskAssessmentDTO{
+		Decision: a.Decision, PolicyID: a.PolicyID, PolicyVersion: a.PolicyVersion,
+		Explanations: explanations,
 	}
 }
 

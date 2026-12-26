@@ -69,6 +69,10 @@ func (r *fakePayments) Update(_ context.Context, p domain.PaymentIntent, expecte
 	return nil
 }
 
+func (r *fakePayments) ConfirmedStats(_ context.Context, _, _, _ string, _, _ time.Time) (int64, int64, error) {
+	return 0, 0, nil
+}
+
 func (r *fakePayments) ReserveRefund(_ context.Context, tenantID, paymentID string, amount domain.Money, now time.Time) (domain.PaymentIntent, error) {
 	current, ok := r.items[paymentKey(tenantID, paymentID)]
 	if !ok {
@@ -432,6 +436,14 @@ func (g *fakeGateway) GetStatus(_ context.Context, req providers.StatusRequest) 
 }
 
 type fakePresenter struct{}
+
+func (fakePresenter) RiskDenied(p domain.PaymentIntent, r RiskAssessment) (StoredResponse, error) {
+	return StoredResponse{Status: 422, ContentType: "application/problem+json", Body: []byte("risk-denied:" + r.Decision)}, nil
+}
+
+func (fakePresenter) RiskHeld(p domain.PaymentIntent, r RiskAssessment) (StoredResponse, error) {
+	return StoredResponse{Status: 202, ContentType: "application/json", Body: []byte("risk-held:" + p.ID + ":" + r.Decision)}, nil
+}
 
 func (fakePresenter) Created(p domain.PaymentIntent) (StoredResponse, error) {
 	return StoredResponse{

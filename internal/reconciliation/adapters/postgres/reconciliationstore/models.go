@@ -271,6 +271,38 @@ type ReconciliationRun struct {
 	FinishedAt       *time.Time
 }
 
+type RiskDecision struct {
+	ID            string
+	TenantID      string
+	PaymentID     string
+	PolicyID      string
+	PolicyVersion int32
+	Decision      string
+	Explanations  []byte
+	Input         []byte
+	CreatedAt     time.Time
+}
+
+type RiskPolicy struct {
+	ID          string
+	TenantID    string
+	Version     int32
+	Status      string
+	Rules       []byte
+	CreatedAt   time.Time
+	ActivatedAt *time.Time
+}
+
+type RiskReview struct {
+	TenantID   string
+	PaymentID  string
+	Status     string
+	Actor      string
+	Reason     string
+	CreatedAt  time.Time
+	ResolvedAt *time.Time
+}
+
 type RoutingDecision struct {
 	ID                 string
 	TenantID           string

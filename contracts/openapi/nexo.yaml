@@ -115,7 +115,10 @@ paths:
         (UNKNOWN o PROCESSING) o cuando una solicitud duplicada con la misma clave
         sigue en curso tras el tiempo de espera. La misma clave con el mismo payload
         devuelve la respuesta original sin crear otro intento; con otro payload
-        devuelve 409 IDEMPOTENCY_KEY_REUSED.
+        devuelve 409 IDEMPOTENCY_KEY_REUSED. Antes de rutear se evalua la politica
+        de riesgo: DENY devuelve 422 RISK_DENIED sin llamar al proveedor, REVIEW
+        deja el pago en CREATED con una revision abierta y devuelve 202, y ALLOW
+        continua con la autorizacion.
       security:
         - bearerAuth: []
         - apiKeyAuth: []
@@ -146,6 +149,46 @@ paths:
         '409':
           $ref: '#/components/responses/Problem'
         '422':
+          $ref: '#/components/responses/Problem'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/Problem'
+  /v1/payments/{id}/risk-review:
+    post:
+      operationId: reviewPaymentRisk
+      summary: Aprueba o rechaza una revision manual de riesgo
+      description: |
+        Resuelve la revision OPEN de un pago retenido por REVIEW. Requiere rol
+        operator o admin (o el scope risk:write). La resolucion se registra en
+        auditoria con actor, motivo y momento.
+      security:
+        - bearerAuth: []
+        - apiKeyAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PaymentId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RiskReviewRequest'
+      responses:
+        '200':
+          description: Revision resuelta; el pago conserva su estado actual
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Payment'
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '409':
           $ref: '#/components/responses/Problem'
         '429':
           $ref: '#/components/responses/TooManyRequests'
@@ -1205,6 +1248,49 @@ components:
         updated_at:
           type: string
           format: date-time
+        risk:
+          $ref: '#/components/schemas/RiskAssessment'
+    RiskExplanation:
+      type: object
+      additionalProperties: false
+      required: [rule_id, reason]
+      properties:
+        rule_id:
+          type: string
+        rule_type:
+          type: string
+          enum: [MAX_AMOUNT, MAX_AMOUNT_WINDOW, MAX_COUNT_WINDOW, BLOCKED_MERCHANT, REVIEW_ABOVE_AMOUNT]
+        reason:
+          type: string
+    RiskAssessment:
+      type: object
+      additionalProperties: false
+      required: [decision, policy_id, policy_version, explanations]
+      properties:
+        decision:
+          type: string
+          enum: [ALLOW, DENY, REVIEW]
+        policy_id:
+          type: string
+        policy_version:
+          type: integer
+          minimum: 1
+        explanations:
+          type: array
+          items:
+            $ref: '#/components/schemas/RiskExplanation'
+    RiskReviewRequest:
+      type: object
+      additionalProperties: false
+      required: [decision, reason]
+      properties:
+        decision:
+          type: string
+          enum: [APPROVE, REJECT]
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 500
     PaymentAttempt:
       type: object
       additionalProperties: false

@@ -37,6 +37,7 @@ type Dependencies struct {
 	Fees                   CaptureFeeSchedule
 	Reconciliation         ReconciliationSource
 	Router                 RouteSelector
+	Risk                   RiskEvaluator
 	IdempotencyWaitTimeout time.Duration
 	IdempotencyTTL         time.Duration
 	IdempotencyLease       time.Duration
@@ -63,6 +64,7 @@ type PaymentService struct {
 	fees                   CaptureFeeSchedule
 	reconciliation         ReconciliationSource
 	router                 RouteSelector
+	risk                   RiskEvaluator
 	idempotencyWaitTimeout time.Duration
 	idempotencyTTL         time.Duration
 	idempotencyLease       time.Duration
@@ -116,6 +118,7 @@ func NewPaymentService(deps Dependencies) (*PaymentService, error) {
 		fees:                   deps.Fees,
 		reconciliation:         deps.Reconciliation,
 		router:                 deps.Router,
+		risk:                   deps.Risk,
 		idempotencyWaitTimeout: waitTimeout,
 		idempotencyTTL:         recordTTL,
 		idempotencyLease:       leaseTTL,
@@ -257,6 +260,15 @@ func (s *PaymentService) AuthorizePayment(ctx context.Context, cmd AuthorizePaym
 
 	attemptID := s.ids.NewID("att")
 	now := s.clock.Now()
+	if s.risk != nil {
+		blocked, err := s.evaluateAuthorizationRisk(ctx, cmd, hash, now)
+		if err != nil {
+			return PaymentResult{}, err
+		}
+		if blocked != nil {
+			return *blocked, nil
+		}
+	}
 	providerIDs := []string{s.defaultProviderID}
 	if s.router != nil {
 		var payment domain.PaymentIntent
@@ -795,6 +807,28 @@ func (s *PaymentService) GetPayment(ctx context.Context, tenantID, paymentID str
 		return domain.PaymentIntent{}, err
 	}
 	return payment, nil
+}
+
+// ConfirmedStats returns the number and accumulated amount of confirmed
+// payments for a merchant and currency in [from, to). It is the payments
+// contract used by risk history windows.
+func (s *PaymentService) ConfirmedStats(ctx context.Context, tenantID, merchantID, currency string, from, to time.Time) (int64, int64, error) {
+	if tenantID == "" || merchantID == "" || currency == "" {
+		return 0, 0, fmt.Errorf("%w: tenant, merchant and currency are required", domain.ErrInvalidArgument)
+	}
+	if to.Before(from) {
+		return 0, 0, fmt.Errorf("%w: invalid time window", domain.ErrInvalidArgument)
+	}
+	var count, amountMinor int64
+	err := s.uow.WithinTenantTx(ctx, tenantID, func(ctx context.Context) error {
+		var statsErr error
+		count, amountMinor, statsErr = s.payments.ConfirmedStats(ctx, tenantID, merchantID, currency, from.UTC(), to.UTC())
+		return statsErr
+	})
+	if err != nil {
+		return 0, 0, err
+	}
+	return count, amountMinor, nil
 }
 
 // ListAttemptsQuery lists the attempts of a payment.

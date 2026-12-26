@@ -105,3 +105,14 @@ INSERT INTO payments_status_history (
 ) VALUES (
     $1, $2, $3, $4, $5, $6, $7, $8
 );
+
+-- name: ConfirmedPaymentStats :one
+SELECT count(*)::bigint AS payment_count,
+       COALESCE(SUM(amount_minor), 0)::bigint AS amount_minor
+FROM payments_payment_intents
+WHERE tenant_id = $1
+  AND merchant_id = $2
+  AND currency = $3
+  AND status IN ('AUTHORIZED', 'CAPTURED', 'PARTIALLY_REFUNDED', 'REFUNDED')
+  AND created_at >= $4
+  AND created_at < $5;

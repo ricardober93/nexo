@@ -44,6 +44,10 @@ import (
 	reconciliationpostgres "github.com/ricardober93/nexo/internal/reconciliation/adapters/postgres"
 	reconciliationstatement "github.com/ricardober93/nexo/internal/reconciliation/adapters/statement"
 	reconciliationapplication "github.com/ricardober93/nexo/internal/reconciliation/application"
+	riskidentity "github.com/ricardober93/nexo/internal/risk/adapters/identity"
+	riskpayments "github.com/ricardober93/nexo/internal/risk/adapters/payments"
+	riskpostgres "github.com/ricardober93/nexo/internal/risk/adapters/postgres"
+	riskapplication "github.com/ricardober93/nexo/internal/risk/application"
 	routinghttp "github.com/ricardober93/nexo/internal/routing/adapters/http"
 	routingpayments "github.com/ricardober93/nexo/internal/routing/adapters/payments"
 	routingpostgres "github.com/ricardober93/nexo/internal/routing/adapters/postgres"
@@ -163,6 +167,26 @@ func run() error {
 	}
 	routingRouter := routingpayments.NewRouter(routingService)
 
+	riskStore := riskpostgres.NewStore(pool)
+	var paymentService *application.PaymentService
+	riskHistory := riskpayments.NewHistorySource(riskpayments.ConfirmedStatsFunc(
+		func(ctx context.Context, tenantID, merchantID, currency string, from, to time.Time) (int64, int64, error) {
+			return paymentService.ConfirmedStats(ctx, tenantID, merchantID, currency, from, to)
+		},
+	))
+	riskService, err := riskapplication.NewRiskService(riskapplication.Dependencies{
+		Policies: riskStore, Decisions: riskStore, Reviews: riskStore,
+		History:    riskHistory,
+		Audit:      riskidentity.NewAuditRecorder(identitypostgres.NewAuditRecorder(pool)),
+		UnitOfWork: postgres.NewUnitOfWork(pool),
+		Clock:      clock.System{},
+		IDs:        idgen.UUIDv7{},
+	})
+	if err != nil {
+		return err
+	}
+	riskAdapter := riskpayments.NewAdapter(riskService)
+
 	service, err := application.NewPaymentService(application.Dependencies{
 		Payments:               paymentpostgres.NewPaymentRepository(pool),
 		Attempts:               paymentpostgres.NewAttemptRepository(pool),
@@ -182,6 +206,7 @@ func run() error {
 		Fees:                   feeSchedule,
 		Reconciliation:         paymentpostgres.NewReconciliationRepository(pool),
 		Router:                 routingRouter,
+		Risk:                   riskAdapter,
 		IdempotencyWaitTimeout: cfg.IdempotencyWaitTimeout,
 		IdempotencyLease:       cfg.IdempotencyLease,
 		OwnerID:                fmt.Sprintf("%s-api-%d", cfg.InstanceID, os.Getpid()),
@@ -189,6 +214,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	paymentService = service
 
 	statementClient, ok := gateway.(providers.StatementClient)
 	if !ok {
@@ -238,7 +264,7 @@ func run() error {
 	server := &httpserver.Server{
 		HTTP: &http.Server{
 			Addr:              cfg.HTTPAddr,
-			Handler:           buildRouter(cfg, logger, pool, service, ledgerHandler, reconciliationHandler, webhookHandler, routingHandler, guard, authenticator, apiKeyService, authorizer, devIssuer, limiter),
+			Handler:           buildRouter(cfg, logger, pool, service, riskAdapter, ledgerHandler, reconciliationHandler, webhookHandler, routingHandler, guard, authenticator, apiKeyService, authorizer, devIssuer, limiter),
 			ReadHeaderTimeout: 5 * time.Second,
 			ReadTimeout:       15 * time.Second,
 			WriteTimeout:      30 * time.Second,
@@ -255,6 +281,7 @@ func buildRouter(
 	logger *slog.Logger,
 	pool *pgxpool.Pool,
 	service *application.PaymentService,
+	riskAdapter *riskpayments.Adapter,
 	ledgerHandler *ledgerhttp.Handler,
 	reconciliationHandler *reconciliationhttp.Handler,
 	webhookHandler *webhookhttp.Handler,
@@ -308,7 +335,7 @@ func buildRouter(
 	r.Route("/v1", func(r chi.Router) {
 		r.Use(authenticator.Middleware)
 		r.Use(ratelimit.Middleware(limiter))
-		paymenthttp.NewHandler(service, logger, authorizer).Register(r)
+		paymenthttp.NewHandler(service, riskAdapter, riskAdapter, logger, authorizer).Register(r)
 		ledgerHandler.Register(r)
 		reconciliationHandler.Register(r)
 		webhookHandler.Register(r)

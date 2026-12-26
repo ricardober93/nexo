@@ -94,6 +94,8 @@ type IdempotencyStore interface {
 type PaymentPresenter interface {
 	Created(payment domain.PaymentIntent) (StoredResponse, error)
 	Authorized(payment domain.PaymentIntent) (StoredResponse, error)
+	RiskDenied(payment domain.PaymentIntent, risk RiskAssessment) (StoredResponse, error)
+	RiskHeld(payment domain.PaymentIntent, risk RiskAssessment) (StoredResponse, error)
 	Refunded(refund domain.Refund) (StoredResponse, error)
 }
 

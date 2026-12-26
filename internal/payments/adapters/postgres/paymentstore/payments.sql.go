@@ -43,6 +43,44 @@ func (q *Queries) AppendStatusHistory(ctx context.Context, arg AppendStatusHisto
 	return err
 }
 
+const confirmedPaymentStats = `-- name: ConfirmedPaymentStats :one
+SELECT count(*)::bigint AS payment_count,
+       COALESCE(SUM(amount_minor), 0)::bigint AS amount_minor
+FROM payments_payment_intents
+WHERE tenant_id = $1
+  AND merchant_id = $2
+  AND currency = $3
+  AND status IN ('AUTHORIZED', 'CAPTURED', 'PARTIALLY_REFUNDED', 'REFUNDED')
+  AND created_at >= $4
+  AND created_at < $5
+`
+
+type ConfirmedPaymentStatsParams struct {
+	TenantID    string
+	MerchantID  string
+	Currency    string
+	CreatedAt   time.Time
+	CreatedAt_2 time.Time
+}
+
+type ConfirmedPaymentStatsRow struct {
+	PaymentCount int64
+	AmountMinor  int64
+}
+
+func (q *Queries) ConfirmedPaymentStats(ctx context.Context, arg ConfirmedPaymentStatsParams) (ConfirmedPaymentStatsRow, error) {
+	row := q.db.QueryRow(ctx, confirmedPaymentStats,
+		arg.TenantID,
+		arg.MerchantID,
+		arg.Currency,
+		arg.CreatedAt,
+		arg.CreatedAt_2,
+	)
+	var i ConfirmedPaymentStatsRow
+	err := row.Scan(&i.PaymentCount, &i.AmountMinor)
+	return i, err
+}
+
 const createAttempt = `-- name: CreateAttempt :exec
 INSERT INTO payments_attempts (
     id, tenant_id, payment_id, provider_id, operation, status,

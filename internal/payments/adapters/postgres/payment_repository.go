@@ -148,3 +148,17 @@ func (r *PaymentRepository) ReserveRefund(ctx context.Context, tenantID, payment
 	}
 	return toDomainPaymentFromReserveRefund(row), nil
 }
+
+// ConfirmedStats aggregates confirmed payments in the given window.
+func (r *PaymentRepository) ConfirmedStats(ctx context.Context, tenantID, merchantID, currency string, from, to time.Time) (int64, int64, error) {
+	if err := postgres.RequireTenant(tenantID); err != nil {
+		return 0, 0, err
+	}
+	row, err := r.queries(ctx).ConfirmedPaymentStats(ctx, paymentstore.ConfirmedPaymentStatsParams{
+		TenantID: tenantID, MerchantID: merchantID, Currency: currency, CreatedAt: from.UTC(), CreatedAt_2: to.UTC(),
+	})
+	if err != nil {
+		return 0, 0, fmt.Errorf("confirmed payment stats: %w", err)
+	}
+	return row.PaymentCount, row.AmountMinor, nil
+}

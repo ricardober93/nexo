@@ -28,15 +28,20 @@ const (
 
 // Handler exposes the payments use cases over HTTP.
 type Handler struct {
-	service    *application.PaymentService
-	logger     *slog.Logger
-	presenter  Presenter
-	authorizer identityapplication.Authorizer
+	service      *application.PaymentService
+	riskReader   application.RiskReader
+	riskReviewer application.RiskReviewer
+	logger       *slog.Logger
+	presenter    Presenter
+	authorizer   identityapplication.Authorizer
 }
 
 // NewHandler builds the HTTP handler.
-func NewHandler(service *application.PaymentService, logger *slog.Logger, authorizer identityapplication.Authorizer) *Handler {
-	return &Handler{service: service, logger: logger, presenter: Presenter{}, authorizer: authorizer}
+func NewHandler(service *application.PaymentService, riskReader application.RiskReader, riskReviewer application.RiskReviewer, logger *slog.Logger, authorizer identityapplication.Authorizer) *Handler {
+	return &Handler{
+		service: service, riskReader: riskReader, riskReviewer: riskReviewer,
+		logger: logger, presenter: Presenter{}, authorizer: authorizer,
+	}
 }
 
 // Register adds the payment routes to the given router.
@@ -44,6 +49,7 @@ func (h *Handler) Register(r chi.Router) {
 	r.Post("/payments", h.createPayment)
 	r.Get("/payments/{id}", h.getPayment)
 	r.Post("/payments/{id}/authorize", h.authorizePayment)
+	r.Post("/payments/{id}/risk-review", h.reviewRisk)
 	r.Post("/payments/{id}/capture", h.capturePayment)
 	r.Post("/payments/{id}/cancel", h.cancelPayment)
 	r.Get("/payments/{id}/attempts", h.listAttempts)
@@ -115,7 +121,65 @@ func (h *Handler) getPayment(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, toPaymentResponse(payment))
+	response := toPaymentResponse(payment)
+	if h.riskReader != nil {
+		risk, found, err := h.riskReader.LatestRisk(r.Context(), principal.TenantID, payment.ID)
+		if err != nil {
+			h.writeError(w, r, err)
+			return
+		}
+		if found {
+			response.Risk = toRiskAssessmentDTO(risk)
+		}
+	}
+	writeJSON(w, http.StatusOK, response)
+}
+
+func (h *Handler) reviewRisk(w http.ResponseWriter, r *http.Request) {
+	principal, ok := auth.PrincipalFrom(r.Context())
+	if !ok {
+		writeUnauthorized(w, r)
+		return
+	}
+	if !h.authorize(w, r, identitydomain.ScopeRiskWrite) {
+		return
+	}
+	var req riskReviewRequest
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeProblem(w, r, http.StatusBadRequest, "INVALID_REQUEST", "Invalid request", err.Error())
+		return
+	}
+	if h.rejectTenantOverride(w, r, principal.TenantID, "") {
+		return
+	}
+	if h.riskReviewer == nil {
+		h.writeError(w, r, errors.New("risk reviewer is not configured"))
+		return
+	}
+	if err := h.riskReviewer.ReviewRisk(r.Context(), application.RiskReviewCommand{
+		TenantID: principal.TenantID, PaymentID: chi.URLParam(r, "id"),
+		Actor: principal.Subject, Decision: req.Decision, Reason: req.Reason,
+	}); err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	payment, err := h.service.GetPayment(r.Context(), principal.TenantID, chi.URLParam(r, "id"))
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	response := toPaymentResponse(payment)
+	if h.riskReader != nil {
+		risk, found, err := h.riskReader.LatestRisk(r.Context(), principal.TenantID, payment.ID)
+		if err != nil {
+			h.writeError(w, r, err)
+			return
+		}
+		if found {
+			response.Risk = toRiskAssessmentDTO(risk)
+		}
+	}
+	writeJSON(w, http.StatusOK, response)
 }
 
 func (h *Handler) authorizePayment(w http.ResponseWriter, r *http.Request) {
@@ -406,6 +470,12 @@ func (h *Handler) writeError(w http.ResponseWriter, r *http.Request, err error) 
 		writeProblem(w, r, http.StatusUnprocessableEntity, "VALIDATION_ERROR", "Validation failed", "merchant does not exist for this tenant")
 	case errors.Is(err, application.ErrInvalidCursor):
 		writeProblem(w, r, http.StatusBadRequest, "INVALID_REQUEST", "Invalid request", "cursor is invalid")
+	case errors.Is(err, application.ErrRiskValidation):
+		writeProblem(w, r, http.StatusBadRequest, "VALIDATION_ERROR", "Validation failed", err.Error())
+	case errors.Is(err, application.ErrRiskReviewNotFound):
+		writeProblem(w, r, http.StatusNotFound, "NOT_FOUND", "Resource not found", "risk review not found")
+	case errors.Is(err, application.ErrRiskReviewConflict):
+		writeProblem(w, r, http.StatusConflict, "STATE_CONFLICT", "Risk review conflict", "the risk review is already resolved")
 	case errors.Is(err, application.ErrIdempotencyKeyRequired):
 		writeProblem(w, r, http.StatusBadRequest, "VALIDATION_ERROR", "Validation failed", "Idempotency-Key header is required")
 	case errors.Is(err, application.ErrInvalidIdempotencyKey):
