@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/ricardober93/nexo/internal/platform/idgen"
 	"github.com/ricardober93/nexo/internal/platform/postgres"
 	"github.com/ricardober93/nexo/internal/routing/application"
 	"github.com/ricardober93/nexo/internal/routing/domain"
@@ -113,9 +114,15 @@ func (r *Repository) UpdatePolicy(ctx context.Context, p domain.Policy) error {
 	if err := postgres.RequireTenant(p.TenantID); err != nil {
 		return err
 	}
+	raw, err := json.Marshal(policyConfig{AllowedProviders: p.AllowedProviders, MinSuccessRate: p.MinSuccessRate, MaxLatencyP95Ms: p.MaxLatencyP95Ms})
+	if err != nil {
+		return err
+	}
 	tag, err := postgres.Querier(ctx, r.pool).Exec(ctx, `
-		UPDATE routing_policies SET status = $3, activated_at = $4
-		WHERE tenant_id = $1 AND id = $2`, p.TenantID, p.ID, string(p.Status), p.ActivatedAt)
+		UPDATE routing_policies
+		SET strategy = $3, config = $4::jsonb, status = $5, activated_at = $6
+		WHERE tenant_id = $1 AND id = $2`,
+		p.TenantID, p.ID, string(p.Strategy), string(raw), string(p.Status), p.ActivatedAt)
 	if err != nil {
 		return fmt.Errorf("update routing policy: %w", err)
 	}
@@ -175,12 +182,17 @@ func (r *Repository) Save(ctx context.Context, tenantID, paymentID string, d dom
 	if err != nil {
 		return err
 	}
+	operation := d.Operation
+	if operation == "" {
+		operation = "AUTHORIZE"
+	}
+	decisionID := idgen.UUIDv7{}.NewID("rdec")
 	_, err = postgres.Querier(ctx, r.pool).Exec(ctx, `
 		INSERT INTO routing_decisions (
 			id, tenant_id, payment_id, operation, policy_id, policy_version,
 			selected_provider_id, ranked, excluded, explanation, created_at
 		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9::jsonb,$10,$11)`,
-		"rdec_"+fmt.Sprintf("%d", now.UnixNano()), tenantID, paymentID, "AUTHORIZE",
+		decisionID, tenantID, paymentID, operation,
 		d.PolicyID, d.PolicyVersion, d.ProviderID, string(ranked), string(excluded), d.Explanation, now.UTC())
 	if err != nil {
 		return fmt.Errorf("save routing decision: %w", err)
@@ -195,10 +207,10 @@ func (r *Repository) LatestForPayment(ctx context.Context, tenantID, paymentID s
 	var d domain.Decision
 	var ranked, excluded []byte
 	err := postgres.Querier(ctx, r.pool).QueryRow(ctx, `
-		SELECT selected_provider_id, policy_id, policy_version, ranked, excluded, explanation
+		SELECT operation, selected_provider_id, policy_id, policy_version, ranked, excluded, explanation
 		FROM routing_decisions WHERE tenant_id = $1 AND payment_id = $2
 		ORDER BY created_at DESC, id DESC LIMIT 1`, tenantID, paymentID).Scan(
-		&d.ProviderID, &d.PolicyID, &d.PolicyVersion, &ranked, &excluded, &d.Explanation)
+		&d.Operation, &d.ProviderID, &d.PolicyID, &d.PolicyVersion, &ranked, &excluded, &d.Explanation)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.Decision{}, application.ErrDecisionNotFound
 	}

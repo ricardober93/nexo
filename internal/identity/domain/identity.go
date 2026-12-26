@@ -34,6 +34,8 @@ const (
 	ScopeReconciliationWrite Scope = "reconciliation:write"
 	ScopeWebhooksWrite       Scope = "webhooks:write"
 	ScopeRiskWrite           Scope = "risk:write"
+	ScopeRoutingRead         Scope = "routing:read"
+	ScopeRoutingWrite        Scope = "routing:write"
 )
 
 // IsValid reports whether the scope is known.
@@ -41,7 +43,7 @@ func (s Scope) IsValid() bool {
 	switch s {
 	case ScopePaymentsRead, ScopePaymentsWrite, ScopeLedgerRead,
 		ScopeReconciliationRead, ScopeReconciliationWrite,
-		ScopeWebhooksWrite, ScopeRiskWrite:
+		ScopeWebhooksWrite, ScopeRiskWrite, ScopeRoutingRead, ScopeRoutingWrite:
 		return true
 	default:
 		return false

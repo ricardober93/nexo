@@ -14,14 +14,34 @@ type CapabilityLister interface {
 	List(ctx context.Context) ([]providers.Capabilities, error)
 }
 
-// Source implements routing.HealthSource over the provider registry.
-type Source struct{ lister CapabilityLister }
+// MetricsSource supplies observed health for one provider.
+type MetricsSource interface {
+	Metrics(providerID string) Metrics
+}
 
-// NewSource builds a health source from provider capabilities.
-func NewSource(lister CapabilityLister) *Source { return &Source{lister: lister} }
+// Defaults are the configured metrics used when a provider has no traffic in
+// the observation window.
+type Defaults struct {
+	SuccessRate  float64
+	LatencyP95Ms int
+}
 
-// Snapshot returns candidates with default observed metrics when there is no
-// traffic in the window.
+// Source implements routing.HealthSource over the provider registry and the
+// observed health tracker.
+type Source struct {
+	lister   CapabilityLister
+	metrics  MetricsSource
+	defaults Defaults
+}
+
+// NewSource builds a health source from provider capabilities, observed
+// metrics and configured no-traffic defaults.
+func NewSource(lister CapabilityLister, metrics MetricsSource, defaults Defaults) *Source {
+	return &Source{lister: lister, metrics: metrics, defaults: defaults}
+}
+
+// Snapshot returns candidates with observed metrics, circuit-breaker state and
+// configured defaults when there is no traffic in the window.
 func (s *Source) Snapshot(ctx context.Context, _ string, _ []string) ([]domain.Candidate, error) {
 	caps, err := s.lister.List(ctx)
 	if err != nil {
@@ -29,11 +49,24 @@ func (s *Source) Snapshot(ctx context.Context, _ string, _ []string) ([]domain.C
 	}
 	out := make([]domain.Candidate, 0, len(caps))
 	for _, cap := range caps {
-		out = append(out, domain.Candidate{
+		candidate := domain.Candidate{
 			ProviderID: cap.ProviderID, Currencies: cap.Currencies, Operations: cap.Operations,
 			MinAmountMinor: cap.MinAmountMinor, MaxAmountMinor: cap.MaxAmountMinor,
-			Healthy: true, SuccessRate: 1, LatencyP95Ms: 0,
-		})
+			CostFixedMinor: cap.CostFixedMinor, CostBps: cap.CostBps,
+			Healthy: true, SuccessRate: s.defaults.SuccessRate, LatencyP95Ms: s.defaults.LatencyP95Ms,
+			MetricsDefaulted: true,
+		}
+		if s.metrics != nil {
+			observed := s.metrics.Metrics(cap.ProviderID)
+			if observed.HasTraffic {
+				candidate.SuccessRate = observed.SuccessRate
+				candidate.LatencyP95Ms = observed.LatencyP95Ms
+				candidate.MetricsDefaulted = false
+			}
+			candidate.CircuitOpen = observed.CircuitOpen
+			candidate.Healthy = !observed.CircuitOpen
+		}
+		out = append(out, candidate)
 	}
 	return out, nil
 }
@@ -47,6 +80,7 @@ func (s StaticSource) Snapshot(_ context.Context, _ string, _ []string) ([]domai
 		ProviderID: s.ProviderID, Currencies: []string{"EUR", "USD"},
 		Operations:     []string{providers.OperationAuthorize, providers.OperationCapture, providers.OperationCancel, providers.OperationRefund},
 		MinAmountMinor: 1, MaxAmountMinor: 1_000_000_000_000, Healthy: true, SuccessRate: 1,
+		MetricsDefaulted: true,
 	}}, nil
 }
 

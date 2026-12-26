@@ -88,6 +88,9 @@ func validateProviderConfig(cfg ProviderConfig) error {
 	if cfg.MinAmountMinor < 0 || cfg.MaxAmountMinor <= 0 || cfg.MaxAmountMinor < cfg.MinAmountMinor {
 		return fmt.Errorf("simulator: provider %s has invalid amount range [%d, %d]", cfg.ID, cfg.MinAmountMinor, cfg.MaxAmountMinor)
 	}
+	if cfg.CostFixedMinor < 0 || cfg.CostBps < 0 || cfg.CostBps > 10000 {
+		return fmt.Errorf("simulator: provider %s has invalid cost fixed=%d bps=%d", cfg.ID, cfg.CostFixedMinor, cfg.CostBps)
+	}
 	if cfg.DefaultLatency < 0 {
 		return fmt.Errorf("simulator: provider %s has negative default latency", cfg.ID)
 	}
@@ -113,6 +116,8 @@ func (s *Service) Capabilities(ctx context.Context, providerID string) (provider
 		Operations:     operations,
 		MinAmountMinor: provider.MinAmountMinor,
 		MaxAmountMinor: provider.MaxAmountMinor,
+		CostFixedMinor: provider.CostFixedMinor,
+		CostBps:        provider.CostBps,
 	}, nil
 }
 

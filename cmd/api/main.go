@@ -109,7 +109,12 @@ func run() error {
 		Window:      cfg.RateLimitWindow,
 	})
 
-	gateway, defaultProviderID, err := buildGateway(cfg)
+	healthTracker := routingproviders.NewHealthTracker(routingproviders.HealthConfig{
+		Window:                  cfg.RoutingHealthWindow,
+		BreakerFailureThreshold: cfg.RoutingBreakerFailures,
+		BreakerOpenDuration:     cfg.RoutingBreakerOpen,
+	})
+	gateway, defaultProviderID, providerRegistry, err := buildGateway(cfg, healthTracker)
 	if err != nil {
 		return err
 	}
@@ -130,16 +135,11 @@ func run() error {
 	ledgerHandler := ledgerhttp.NewHandler(ledgerService, logger, authorizer)
 	routingRepo := routingpostgres.NewRepository(pool)
 	var routingHealth routingapplication.HealthSource = routingproviders.StaticSource{ProviderID: defaultProviderID}
-	if strings.TrimSpace(cfg.ProvidersJSON) != "" {
-		configs, parseErr := providers.ParseProviderConfigs(cfg.ProvidersJSON)
-		if parseErr != nil {
-			return parseErr
-		}
-		registry, regErr := providers.NewRegistry(configs)
-		if regErr != nil {
-			return regErr
-		}
-		routingHealth = routingproviders.NewSource(registry)
+	if providerRegistry != nil {
+		routingHealth = routingproviders.NewSource(providerRegistry, healthTracker, routingproviders.Defaults{
+			SuccessRate:  cfg.RoutingDefaultSuccess,
+			LatencyP95Ms: cfg.RoutingDefaultLatencyMS,
+		})
 	}
 	routingService, err := routingapplication.NewRoutingService(routingapplication.Dependencies{
 		Policies: routingRepo, Decisions: routingRepo, Health: routingHealth,
@@ -343,29 +343,26 @@ func buildTokenVerifier(cfg config.Config) (identityapplication.TokenVerifier, *
 	return issuer, issuer, nil
 }
 
-func buildGateway(cfg config.Config) (providers.Gateway, string, error) {
+func buildGateway(cfg config.Config, tracker *routingproviders.HealthTracker) (providers.Gateway, string, *providers.Registry, error) {
 	if strings.TrimSpace(cfg.ProvidersJSON) != "" {
 		configs, err := providers.ParseProviderConfigs(cfg.ProvidersJSON)
 		if err != nil {
-			return nil, "", err
+			return nil, "", nil, err
 		}
 		registry, err := providers.NewRegistry(configs)
 		if err != nil {
-			return nil, "", err
+			return nil, "", nil, err
 		}
 		providerID := cfg.DefaultProviderID
 		if providerID == "" {
 			providerID = configs[0].ID
 		}
-		gateway, err := registry.Gateway(providerID)
-		if err != nil {
-			return nil, "", err
-		}
-		return gateway, providerID, nil
+		gateway := routingproviders.NewObservedGateway(providers.NewMultiGateway(registry, providerID), tracker)
+		return gateway, providerID, registry, nil
 	}
 	gateway, err := buildStubGateway(cfg)
 	if err != nil {
-		return nil, "", err
+		return nil, "", nil, err
 	}
 	if cfg.StubAuthorizeDelay > 0 {
 		gateway.SetDelay(stub.OperationAuthorize, cfg.StubAuthorizeDelay)
@@ -374,7 +371,7 @@ func buildGateway(cfg config.Config) (providers.Gateway, string, error) {
 	if providerID == "" {
 		providerID = "stub"
 	}
-	return gateway, providerID, nil
+	return gateway, providerID, nil, nil
 }
 
 func buildStubGateway(cfg config.Config) (*stub.Gateway, error) {

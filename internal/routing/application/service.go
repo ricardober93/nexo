@@ -53,7 +53,10 @@ func (s *RoutingService) Route(ctx context.Context, cmd RouteCommand) (domain.De
 	if cmd.TenantID == "" || cmd.PaymentID == "" || cmd.Operation == "" {
 		return domain.Decision{}, fmt.Errorf("%w: tenant, payment and operation are required", domain.ErrInvalidArgument)
 	}
-	var decision domain.Decision
+	var (
+		decision   domain.Decision
+		noEligible bool
+	)
 	err := s.uow.WithinTenantTx(ctx, cmd.TenantID, func(ctx context.Context) error {
 		policy, err := s.ensureActivePolicy(ctx, cmd.TenantID)
 		if err != nil {
@@ -67,19 +70,22 @@ func (s *RoutingService) Route(ctx context.Context, cmd RouteCommand) (domain.De
 			TenantID: cmd.TenantID, PaymentID: cmd.PaymentID, Operation: cmd.Operation,
 			Amount: cmd.Amount, RequiredOperations: cmd.RequiredOperations, Candidates: candidates,
 		}, policy)
-		if err != nil && !errors.Is(err, domain.ErrNoEligibleProviders) {
+		noEligible = errors.Is(err, domain.ErrNoEligibleProviders)
+		if err != nil && !noEligible {
 			return err
 		}
+		// Persist the explanation even when no provider is eligible; the
+		// transaction must commit so the rejected decision is queryable.
 		if saveErr := s.decisions.Save(ctx, cmd.TenantID, cmd.PaymentID, decision, s.clock.Now().UTC()); saveErr != nil {
 			return saveErr
-		}
-		if errors.Is(err, domain.ErrNoEligibleProviders) {
-			return fmt.Errorf("%w: %s", ErrNoEligibleProviders, decision.Explanation)
 		}
 		return nil
 	})
 	if err != nil {
 		return decision, err
+	}
+	if noEligible {
+		return decision, fmt.Errorf("%w: %s", ErrNoEligibleProviders, decision.Explanation)
 	}
 	return decision, nil
 }
@@ -103,10 +109,10 @@ func (s *RoutingService) ensureActivePolicy(ctx context.Context, tenantID string
 // CreatePolicyCommand creates a DRAFT routing policy version.
 type CreatePolicyCommand struct {
 	TenantID         string
-	Strategy         domain.Strategy
-	AllowedProviders []string
-	MinSuccessRate   float64
-	MaxLatencyP95Ms  int
+	Strategy         *domain.Strategy
+	AllowedProviders *[]string
+	MinSuccessRate   *float64
+	MaxLatencyP95Ms  *int
 	CopyFrom         string
 }
 
@@ -115,25 +121,28 @@ func (s *RoutingService) CreateDraft(ctx context.Context, cmd CreatePolicyComman
 	if cmd.TenantID == "" {
 		return domain.Policy{}, fmt.Errorf("%w: tenant is required", domain.ErrInvalidArgument)
 	}
-	strategy := domain.Strategy(strings.ToUpper(strings.TrimSpace(string(cmd.Strategy))))
-	if strategy == "" {
-		strategy = domain.StrategyCost
+	strategy, err := normalizeCreateStrategy(cmd.Strategy)
+	if err != nil {
+		return domain.Policy{}, err
 	}
-	if strategy != domain.StrategyCost && strategy != domain.StrategyLatency && strategy != domain.StrategySuccessRate {
-		return domain.Policy{}, fmt.Errorf("%w: unsupported strategy %q", domain.ErrInvalidArgument, cmd.Strategy)
+	allowed, err := normalizeAllowedProviders(cmd.AllowedProviders)
+	if err != nil {
+		return domain.Policy{}, err
 	}
-	if cmd.MinSuccessRate < 0 || cmd.MinSuccessRate > 1 {
-		return domain.Policy{}, fmt.Errorf("%w: min_success_rate must be between 0 and 1", domain.ErrInvalidArgument)
-	}
-	if cmd.MaxLatencyP95Ms < 0 {
-		return domain.Policy{}, fmt.Errorf("%w: max_latency_p95_ms cannot be negative", domain.ErrInvalidArgument)
+	if err := validateThresholds(cmd.MinSuccessRate, cmd.MaxLatencyP95Ms); err != nil {
+		return domain.Policy{}, err
 	}
 	var created domain.Policy
-	err := s.uow.WithinTenantTx(ctx, cmd.TenantID, func(ctx context.Context) error {
+	err = s.uow.WithinTenantTx(ctx, cmd.TenantID, func(ctx context.Context) error {
 		policy := domain.Policy{
 			TenantID: cmd.TenantID, Status: domain.PolicyDraft, Strategy: strategy,
-			AllowedProviders: append([]string(nil), cmd.AllowedProviders...),
-			MinSuccessRate:   cmd.MinSuccessRate, MaxLatencyP95Ms: cmd.MaxLatencyP95Ms,
+			AllowedProviders: allowed,
+		}
+		if cmd.MinSuccessRate != nil {
+			policy.MinSuccessRate = *cmd.MinSuccessRate
+		}
+		if cmd.MaxLatencyP95Ms != nil {
+			policy.MaxLatencyP95Ms = *cmd.MaxLatencyP95Ms
 		}
 		if strings.TrimSpace(cmd.CopyFrom) != "" {
 			source, err := s.policies.GetPolicy(ctx, cmd.TenantID, cmd.CopyFrom)
@@ -141,20 +150,20 @@ func (s *RoutingService) CreateDraft(ctx context.Context, cmd CreatePolicyComman
 				return err
 			}
 			policy.Strategy = source.Strategy
-			policy.AllowedProviders = source.AllowedProviders
+			policy.AllowedProviders = append([]string(nil), source.AllowedProviders...)
 			policy.MinSuccessRate = source.MinSuccessRate
 			policy.MaxLatencyP95Ms = source.MaxLatencyP95Ms
-			if cmd.Strategy != "" {
+			if cmd.Strategy != nil {
 				policy.Strategy = strategy
 			}
-			if len(cmd.AllowedProviders) > 0 {
-				policy.AllowedProviders = cmd.AllowedProviders
+			if cmd.AllowedProviders != nil {
+				policy.AllowedProviders = allowed
 			}
-			if cmd.MinSuccessRate > 0 {
-				policy.MinSuccessRate = cmd.MinSuccessRate
+			if cmd.MinSuccessRate != nil {
+				policy.MinSuccessRate = *cmd.MinSuccessRate
 			}
-			if cmd.MaxLatencyP95Ms > 0 {
-				policy.MaxLatencyP95Ms = cmd.MaxLatencyP95Ms
+			if cmd.MaxLatencyP95Ms != nil {
+				policy.MaxLatencyP95Ms = *cmd.MaxLatencyP95Ms
 			}
 		}
 		version, err := s.policies.NextVersion(ctx, cmd.TenantID)
@@ -175,6 +184,131 @@ func (s *RoutingService) CreateDraft(ctx context.Context, cmd CreatePolicyComman
 		return domain.Policy{}, err
 	}
 	return created, nil
+}
+
+// EditPolicyCommand edits a DRAFT policy in place or creates a new DRAFT
+// version when the target policy is ACTIVE.
+type EditPolicyCommand struct {
+	TenantID         string
+	PolicyID         string
+	Strategy         *domain.Strategy
+	AllowedProviders *[]string
+	MinSuccessRate   *float64
+	MaxLatencyP95Ms  *int
+}
+
+// EditPolicy applies changes to a DRAFT policy or forks an ACTIVE policy into
+// a new DRAFT version. It returns true when a new version was created.
+func (s *RoutingService) EditPolicy(ctx context.Context, cmd EditPolicyCommand) (domain.Policy, bool, error) {
+	if cmd.TenantID == "" || cmd.PolicyID == "" {
+		return domain.Policy{}, false, fmt.Errorf("%w: tenant and policy are required", domain.ErrInvalidArgument)
+	}
+	var strategy *domain.Strategy
+	if cmd.Strategy != nil {
+		normalized := domain.Strategy(strings.ToUpper(strings.TrimSpace(string(*cmd.Strategy))))
+		if normalized != domain.StrategyCost && normalized != domain.StrategyLatency && normalized != domain.StrategySuccessRate {
+			return domain.Policy{}, false, fmt.Errorf("%w: unsupported strategy %q", domain.ErrInvalidArgument, *cmd.Strategy)
+		}
+		strategy = &normalized
+	}
+	allowed, err := normalizeAllowedProviders(cmd.AllowedProviders)
+	if err != nil {
+		return domain.Policy{}, false, err
+	}
+	if err := validateThresholds(cmd.MinSuccessRate, cmd.MaxLatencyP95Ms); err != nil {
+		return domain.Policy{}, false, err
+	}
+	var (
+		result     domain.Policy
+		createdNew bool
+	)
+	err = s.uow.WithinTenantTx(ctx, cmd.TenantID, func(ctx context.Context) error {
+		policy, err := s.policies.GetPolicy(ctx, cmd.TenantID, cmd.PolicyID)
+		if err != nil {
+			return err
+		}
+		if policy.Status == domain.PolicyArchived {
+			return fmt.Errorf("%w: archived policies cannot be edited", ErrPolicyConflict)
+		}
+		if strategy != nil {
+			policy.Strategy = *strategy
+		}
+		if cmd.AllowedProviders != nil {
+			policy.AllowedProviders = allowed
+		}
+		if cmd.MinSuccessRate != nil {
+			policy.MinSuccessRate = *cmd.MinSuccessRate
+		}
+		if cmd.MaxLatencyP95Ms != nil {
+			policy.MaxLatencyP95Ms = *cmd.MaxLatencyP95Ms
+		}
+		if policy.Status == domain.PolicyDraft {
+			if err := s.policies.UpdatePolicy(ctx, policy); err != nil {
+				return err
+			}
+			result = policy
+			return nil
+		}
+		// Editing an ACTIVE policy creates a new DRAFT version and leaves the
+		// active version untouched.
+		version, err := s.policies.NextVersion(ctx, cmd.TenantID)
+		if err != nil {
+			return err
+		}
+		now := s.clock.Now().UTC()
+		next := policy
+		next.ID = s.ids.NewID("rpol")
+		next.Version = version
+		next.Status = domain.PolicyDraft
+		next.ActivatedAt = nil
+		next.CreatedAt = now
+		if err := s.policies.CreatePolicy(ctx, next); err != nil {
+			return err
+		}
+		result = next
+		createdNew = true
+		return nil
+	})
+	if err != nil {
+		return domain.Policy{}, false, err
+	}
+	return result, createdNew, nil
+}
+
+func normalizeCreateStrategy(strategy *domain.Strategy) (domain.Strategy, error) {
+	if strategy == nil || strings.TrimSpace(string(*strategy)) == "" {
+		return domain.StrategyCost, nil
+	}
+	normalized := domain.Strategy(strings.ToUpper(strings.TrimSpace(string(*strategy))))
+	if normalized != domain.StrategyCost && normalized != domain.StrategyLatency && normalized != domain.StrategySuccessRate {
+		return "", fmt.Errorf("%w: unsupported strategy %q", domain.ErrInvalidArgument, *strategy)
+	}
+	return normalized, nil
+}
+
+func normalizeAllowedProviders(allowed *[]string) ([]string, error) {
+	if allowed == nil {
+		return nil, nil
+	}
+	out := make([]string, 0, len(*allowed))
+	for _, providerID := range *allowed {
+		trimmed := strings.TrimSpace(providerID)
+		if trimmed == "" {
+			return nil, fmt.Errorf("%w: allowed_providers cannot contain empty values", domain.ErrInvalidArgument)
+		}
+		out = append(out, trimmed)
+	}
+	return out, nil
+}
+
+func validateThresholds(minSuccessRate *float64, maxLatencyP95Ms *int) error {
+	if minSuccessRate != nil && (*minSuccessRate < 0 || *minSuccessRate > 1) {
+		return fmt.Errorf("%w: min_success_rate must be between 0 and 1", domain.ErrInvalidArgument)
+	}
+	if maxLatencyP95Ms != nil && *maxLatencyP95Ms < 0 {
+		return fmt.Errorf("%w: max_latency_p95_ms cannot be negative", domain.ErrInvalidArgument)
+	}
+	return nil
 }
 
 // Activate promotes a DRAFT policy to ACTIVE and archives the previous one.

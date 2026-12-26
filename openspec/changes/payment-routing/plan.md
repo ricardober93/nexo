@@ -15,7 +15,7 @@ implemented_by:
     name: "DeepSeek V4.1 Flash"
     version: "1214"
     reasoning_effort: "high"
-last_implementation_at: "2026-12-26T02:44:47Z"
+last_implementation_at: "2026-12-26T03:09:17Z"
 ---
 
 # Ruteo determinista de pagos
@@ -32,7 +32,7 @@ Elegir el proveedor de cada autorizacion con una politica versionada, descartand
 - El desempate es siempre por identificador de proveedor ascendente; se descarta el orden de llegada o el azar.
 - La seleccion es una funcion pura sobre la entrada, la version de politica y un snapshot de metricas de proveedores; se descartan consultas ocultas dentro del dominio.
 - El proveedor se elige al autorizar; captura, cancelacion y reembolso usan el proveedor de la autorizacion; se descarta re-rutear operaciones ya iniciadas.
-- Las metricas de salud y exito vienen del registro de proveedores y de los circuit breakers existentes; los costos fijos y variables salen de la configuracion de cada proveedor.
+- Las metricas de salud y exito se calculan a partir de las operaciones observadas en una ventana configurable (`NEXO_ROUTING_HEALTH_WINDOW_MS`) y del circuit breaker por proveedor (`NEXO_ROUTING_BREAKER_FAILURES`, `NEXO_ROUTING_BREAKER_OPEN_MS`); sin trafico se usan los valores por defecto configurados y se indican en la explicacion. Los costos fijos y variables salen de la configuracion de cada proveedor (`capabilities.cost_fixed_minor`, `capabilities.cost_bps`).
 - Out of scope: aprendizaje automatico, experimentos A/B, costos negociados en tiempo real y ruteo por metodo de tarjeta.
 
 ## Phases

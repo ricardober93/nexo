@@ -55,9 +55,10 @@ func (s *PaymentService) RefundPayment(ctx context.Context, cmd RefundPaymentCom
 	now := s.clock.Now()
 	refundID := s.ids.NewID("ref")
 	var (
-		reserved domain.Refund
-		existing IdempotencyRecord
-		found    bool
+		reserved   domain.Refund
+		existing   IdempotencyRecord
+		found      bool
+		providerID string
 	)
 	err = s.uow.WithinTenantTx(ctx, cmd.TenantID, func(ctx context.Context) error {
 		leaseUntil := now.Add(s.idempotencyLease)
@@ -84,7 +85,12 @@ func (s *PaymentService) RefundPayment(ctx context.Context, cmd RefundPaymentCom
 		if _, err := s.payments.ReserveRefund(ctx, cmd.TenantID, cmd.PaymentID, amount, now); err != nil {
 			return mapRefundConflict(err)
 		}
-		refund, err := domain.NewRefund(refundID, cmd.TenantID, cmd.PaymentID, s.defaultProviderID, amount, cmd.Reason, now)
+		authorizedProvider, err := s.attempts.AuthorizationProvider(ctx, cmd.TenantID, cmd.PaymentID)
+		if err != nil {
+			return err
+		}
+		providerID = authorizedProvider
+		refund, err := domain.NewRefund(refundID, cmd.TenantID, cmd.PaymentID, providerID, amount, cmd.Reason, now)
 		if err != nil {
 			return err
 		}
@@ -112,7 +118,7 @@ func (s *PaymentService) RefundPayment(ctx context.Context, cmd RefundPaymentCom
 	settleCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), refundPostReservationTimeout)
 	defer cancel()
 	result, callErr := s.gateway.Refund(settleCtx, providers.RefundRequest{
-		ProviderID:     s.defaultProviderID,
+		ProviderID:     providerID,
 		IdempotencyKey: providerRefundIdempotencyKey(reserved.ID),
 		PaymentID:      reserved.PaymentID,
 		RefundID:       reserved.ID,

@@ -73,13 +73,17 @@ type Gateway interface {
 	Capabilities(ctx context.Context) (Capabilities, error)
 }
 
-// Capabilities describes what a provider supports.
+// Capabilities describes what a provider supports and its configured cost.
 type Capabilities struct {
 	ProviderID     string   `json:"provider_id"`
 	Currencies     []string `json:"currencies"`
 	Operations     []string `json:"operations"`
 	MinAmountMinor int64    `json:"min_amount_minor"`
 	MaxAmountMinor int64    `json:"max_amount_minor"`
+	// CostFixedMinor and CostBps are the provider's configured cost used by
+	// the COST routing strategy. CostBps is expressed in basis points.
+	CostFixedMinor int64 `json:"cost_fixed_minor"`
+	CostBps        int64 `json:"cost_bps"`
 }
 
 // StatusRequest asks a provider for the outcome of an operation identified by

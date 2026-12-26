@@ -258,6 +258,24 @@ func (s *PaymentService) AuthorizePayment(ctx context.Context, cmd AuthorizePaym
 	attemptID := s.ids.NewID("att")
 	now := s.clock.Now()
 	providerID := s.defaultProviderID
+	if s.router != nil {
+		var payment domain.PaymentIntent
+		if err := s.uow.WithinTenantTx(ctx, cmd.TenantID, func(ctx context.Context) error {
+			var getErr error
+			payment, getErr = s.payments.Get(ctx, cmd.TenantID, cmd.PaymentID)
+			return getErr
+		}); err != nil {
+			return PaymentResult{}, err
+		}
+		selected, selectErr := s.router.SelectProvider(ctx, RouteSelectionCommand{
+			TenantID: cmd.TenantID, PaymentID: cmd.PaymentID, Operation: "AUTHORIZE",
+			Amount: payment.Amount, RequiredOperations: []string{"AUTHORIZE"},
+		})
+		if selectErr != nil {
+			return PaymentResult{}, selectErr
+		}
+		providerID = selected
+	}
 	var (
 		reserved domain.PaymentIntent
 		existing IdempotencyRecord
@@ -292,17 +310,6 @@ func (s *PaymentService) AuthorizePayment(ctx context.Context, cmd AuthorizePaym
 		}
 		expectedVersion := payment.Version
 		from := payment.Status
-		providerID = s.defaultProviderID
-		if s.router != nil {
-			selected, selectErr := s.router.SelectProvider(ctx, RouteSelectionCommand{
-				TenantID: cmd.TenantID, PaymentID: cmd.PaymentID, Operation: "AUTHORIZE",
-				Amount: payment.Amount, RequiredOperations: []string{"AUTHORIZE"},
-			})
-			if selectErr != nil {
-				return selectErr
-			}
-			providerID = selected
-		}
 		if err := payment.BeginAuthorization(attemptID, now); err != nil {
 			return err
 		}
@@ -397,7 +404,10 @@ func (s *PaymentService) CapturePayment(ctx context.Context, cmd CapturePaymentC
 	attemptID := s.ids.NewID("att")
 	now := s.clock.Now()
 
-	var reserved domain.PaymentIntent
+	var (
+		reserved   domain.PaymentIntent
+		providerID string
+	)
 	err := s.uow.WithinTenantTx(ctx, cmd.TenantID, func(ctx context.Context) error {
 		payment, err := s.payments.GetForUpdate(ctx, cmd.TenantID, cmd.PaymentID)
 		if err != nil {
@@ -412,19 +422,24 @@ func (s *PaymentService) CapturePayment(ctx context.Context, cmd CapturePaymentC
 		if err := payment.BeginCapture(attemptID, amount, now); err != nil {
 			return err
 		}
+		authorizedProvider, err := s.attempts.AuthorizationProvider(ctx, cmd.TenantID, cmd.PaymentID)
+		if err != nil {
+			return err
+		}
+		providerID = authorizedProvider
 		if err := s.payments.Update(ctx, payment, expectedVersion); err != nil {
 			return err
 		}
 
-		attempt, err := domain.NewPaymentAttempt(attemptID, cmd.TenantID, cmd.PaymentID, s.defaultProviderID, domain.OperationCapture, now)
+		attempt, err := domain.NewPaymentAttempt(attemptID, cmd.TenantID, cmd.PaymentID, providerID, domain.OperationCapture, now)
 		if err != nil {
 			return err
 		}
 		if err := s.attempts.Create(ctx, attempt); err != nil {
 			return err
 		}
-		if err := s.createProviderOperation(ctx, cmd.TenantID, payment, attemptID, domain.OperationCapture, now, s.defaultProviderID, providerCapturePayload{
-			ProviderID: s.defaultProviderID,
+		if err := s.createProviderOperation(ctx, cmd.TenantID, payment, attemptID, domain.OperationCapture, now, providerID, providerCapturePayload{
+			ProviderID: providerID,
 			PaymentID:  payment.ID,
 			Amount: moneyPayload{
 				MinorUnits: payment.Amount.MinorUnits,
@@ -453,7 +468,7 @@ func (s *PaymentService) CapturePayment(ctx context.Context, cmd CapturePaymentC
 	}
 
 	result, callErr := s.gateway.Capture(ctx, providers.CaptureRequest{
-		ProviderID:     s.defaultProviderID,
+		ProviderID:     providerID,
 		IdempotencyKey: providerIdempotencyKey(attemptID),
 		PaymentID:      reserved.ID,
 		Amount: providers.Amount{
@@ -488,6 +503,7 @@ func (s *PaymentService) CancelPayment(ctx context.Context, cmd PaymentOperation
 	var (
 		payment       domain.PaymentIntent
 		needsProvider bool
+		providerID    string
 	)
 	err := s.uow.WithinTenantTx(ctx, cmd.TenantID, func(ctx context.Context) error {
 		p, err := s.payments.GetForUpdate(ctx, cmd.TenantID, cmd.PaymentID)
@@ -522,19 +538,24 @@ func (s *PaymentService) CancelPayment(ctx context.Context, cmd PaymentOperation
 		if err := p.BeginCancel(attemptID, now); err != nil {
 			return err
 		}
+		authorizedProvider, err := s.attempts.AuthorizationProvider(ctx, cmd.TenantID, cmd.PaymentID)
+		if err != nil {
+			return err
+		}
+		providerID = authorizedProvider
 		if err := s.payments.Update(ctx, p, expectedVersion); err != nil {
 			return err
 		}
 
-		attempt, err := domain.NewPaymentAttempt(attemptID, cmd.TenantID, cmd.PaymentID, s.defaultProviderID, domain.OperationCancel, now)
+		attempt, err := domain.NewPaymentAttempt(attemptID, cmd.TenantID, cmd.PaymentID, providerID, domain.OperationCancel, now)
 		if err != nil {
 			return err
 		}
 		if err := s.attempts.Create(ctx, attempt); err != nil {
 			return err
 		}
-		if err := s.createProviderOperation(ctx, cmd.TenantID, p, attemptID, domain.OperationCancel, now, s.defaultProviderID, providerCancelPayload{
-			ProviderID: s.defaultProviderID,
+		if err := s.createProviderOperation(ctx, cmd.TenantID, p, attemptID, domain.OperationCancel, now, providerID, providerCancelPayload{
+			ProviderID: providerID,
 			PaymentID:  p.ID,
 		}); err != nil {
 			return err
@@ -563,7 +584,7 @@ func (s *PaymentService) CancelPayment(ctx context.Context, cmd PaymentOperation
 	}
 
 	result, callErr := s.gateway.Cancel(ctx, providers.CancelRequest{
-		ProviderID:     s.defaultProviderID,
+		ProviderID:     providerID,
 		IdempotencyKey: providerIdempotencyKey(attemptID),
 		PaymentID:      payment.ID,
 	})

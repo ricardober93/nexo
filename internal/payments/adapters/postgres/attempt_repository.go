@@ -111,6 +111,26 @@ func (r *AttemptRepository) LatestByPayment(ctx context.Context, tenantID, payme
 	return toDomainAttempt(row), nil
 }
 
+// AuthorizationProvider returns the provider of the successful authorization
+// attempt of a payment.
+func (r *AttemptRepository) AuthorizationProvider(ctx context.Context, tenantID, paymentID string) (string, error) {
+	if err := postgres.RequireTenant(tenantID); err != nil {
+		return "", err
+	}
+	var providerID string
+	err := postgres.Querier(ctx, r.pool).QueryRow(ctx, `
+		SELECT provider_id FROM payments_attempts
+		WHERE tenant_id = $1 AND payment_id = $2 AND operation = 'AUTHORIZE' AND status = 'SUCCEEDED'
+		ORDER BY created_at DESC, id DESC LIMIT 1`, tenantID, paymentID).Scan(&providerID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", application.ErrAttemptNotFound
+	}
+	if err != nil {
+		return "", fmt.Errorf("get authorization provider: %w", err)
+	}
+	return providerID, nil
+}
+
 // ListByPayment returns attempts ordered chronologically using keyset pagination.
 func (r *AttemptRepository) ListByPayment(ctx context.Context, tenantID, paymentID string, after *application.AttemptCursor, limit int) ([]domain.PaymentAttempt, error) {
 	if err := postgres.RequireTenant(tenantID); err != nil {

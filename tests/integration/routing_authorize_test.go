@@ -61,4 +61,10 @@ func TestRoutingAuthorizeRecordsDecisionAndNoEligible(t *testing.T) {
 	if got := scalarString(t, `SELECT status FROM payments_payment_intents WHERE tenant_id = $1 AND id = $2`, tenantID, unsupported.ID); got != "CREATED" {
 		t.Fatalf("unsupported payment status = %s, want CREATED", got)
 	}
+	if got := scalarInt(t, `SELECT count(*) FROM routing_decisions WHERE tenant_id = $1 AND payment_id = $2 AND selected_provider_id = '' AND operation = 'AUTHORIZE'`, tenantID, unsupported.ID); got != 1 {
+		t.Fatalf("persisted no-eligible decisions = %d, want 1", got)
+	}
+	if explanation := scalarString(t, `SELECT explanation FROM routing_decisions WHERE tenant_id = $1 AND payment_id = $2`, tenantID, unsupported.ID); explanation == "" {
+		t.Fatal("no-eligible decision explanation is empty")
+	}
 }

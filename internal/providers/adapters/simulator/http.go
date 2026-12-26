@@ -87,6 +87,8 @@ type capabilitiesResponse struct {
 	Operations     []string `json:"operations"`
 	MinAmountMinor int64    `json:"min_amount_minor"`
 	MaxAmountMinor int64    `json:"max_amount_minor"`
+	CostFixedMinor int64    `json:"cost_fixed_minor"`
+	CostBps        int64    `json:"cost_bps"`
 }
 
 type faultRequest struct {
@@ -180,6 +182,8 @@ func (h *HTTPHandler) capabilities(w http.ResponseWriter, r *http.Request) {
 		Operations:     caps.Operations,
 		MinAmountMinor: caps.MinAmountMinor,
 		MaxAmountMinor: caps.MaxAmountMinor,
+		CostFixedMinor: caps.CostFixedMinor,
+		CostBps:        caps.CostBps,
 	})
 }
 

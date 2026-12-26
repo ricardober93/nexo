@@ -431,7 +431,7 @@ func buildGateway(cfg config.Config) (providers.Gateway, error) {
 		if providerID == "" {
 			providerID = configs[0].ID
 		}
-		return registry.Gateway(providerID)
+		return providers.NewMultiGateway(registry, providerID), nil
 	}
 	return buildStubGateway(cfg)
 }

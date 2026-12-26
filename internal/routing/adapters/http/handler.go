@@ -35,14 +35,15 @@ func (h *Handler) Register(r chi.Router) {
 	r.Get("/routing/policies", h.listPolicies)
 	r.Post("/routing/policies", h.createPolicy)
 	r.Post("/routing/policies/{id}/activate", h.activatePolicy)
+	r.Patch("/routing/policies/{id}", h.editPolicy)
 }
 
 type createPolicyRequest struct {
-	Strategy         string   `json:"strategy"`
-	AllowedProviders []string `json:"allowed_providers"`
-	MinSuccessRate   float64  `json:"min_success_rate"`
-	MaxLatencyP95Ms  int      `json:"max_latency_p95_ms"`
-	CopyFrom         string   `json:"copy_from"`
+	Strategy         *string   `json:"strategy"`
+	AllowedProviders *[]string `json:"allowed_providers"`
+	MinSuccessRate   *float64  `json:"min_success_rate"`
+	MaxLatencyP95Ms  *int      `json:"max_latency_p95_ms"`
+	CopyFrom         string    `json:"copy_from"`
 }
 
 type policyResponse struct {
@@ -76,7 +77,7 @@ func (h *Handler) listPolicies(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "Unauthorized", "authentication is required")
 		return
 	}
-	if err := h.authorizer.Allow(principal, string(identitydomain.ScopePaymentsRead)); err != nil {
+	if err := h.authorizer.Allow(principal, string(identitydomain.ScopeRoutingRead)); err != nil {
 		writeProblem(w, r, http.StatusForbidden, "FORBIDDEN", "Forbidden", "the authenticated principal lacks the required permission")
 		return
 	}
@@ -99,7 +100,7 @@ func (h *Handler) createPolicy(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "Unauthorized", "authentication is required")
 		return
 	}
-	if err := h.authorizer.Allow(principal, string(identitydomain.ScopePaymentsWrite)); err != nil {
+	if err := h.authorizer.Allow(principal, string(identitydomain.ScopeRoutingWrite)); err != nil {
 		writeProblem(w, r, http.StatusForbidden, "FORBIDDEN", "Forbidden", "the authenticated principal lacks the required permission")
 		return
 	}
@@ -108,8 +109,13 @@ func (h *Handler) createPolicy(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, http.StatusBadRequest, "INVALID_REQUEST", "Invalid request", "invalid JSON body")
 		return
 	}
+	var strategy *domain.Strategy
+	if req.Strategy != nil {
+		value := domain.Strategy(*req.Strategy)
+		strategy = &value
+	}
 	policy, err := h.service.CreateDraft(r.Context(), application.CreatePolicyCommand{
-		TenantID: principal.TenantID, Strategy: domain.Strategy(req.Strategy),
+		TenantID: principal.TenantID, Strategy: strategy,
 		AllowedProviders: req.AllowedProviders, MinSuccessRate: req.MinSuccessRate,
 		MaxLatencyP95Ms: req.MaxLatencyP95Ms, CopyFrom: req.CopyFrom,
 	})
@@ -128,7 +134,7 @@ func (h *Handler) activatePolicy(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "Unauthorized", "authentication is required")
 		return
 	}
-	if err := h.authorizer.Allow(principal, string(identitydomain.ScopePaymentsWrite)); err != nil {
+	if err := h.authorizer.Allow(principal, string(identitydomain.ScopeRoutingWrite)); err != nil {
 		writeProblem(w, r, http.StatusForbidden, "FORBIDDEN", "Forbidden", "the authenticated principal lacks the required permission")
 		return
 	}
@@ -138,6 +144,42 @@ func (h *Handler) activatePolicy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(toPolicyResponse(policy))
+}
+
+func (h *Handler) editPolicy(w http.ResponseWriter, r *http.Request) {
+	principal, ok := auth.PrincipalFrom(r.Context())
+	if !ok {
+		writeProblem(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "Unauthorized", "authentication is required")
+		return
+	}
+	if err := h.authorizer.Allow(principal, string(identitydomain.ScopeRoutingWrite)); err != nil {
+		writeProblem(w, r, http.StatusForbidden, "FORBIDDEN", "Forbidden", "the authenticated principal lacks the required permission")
+		return
+	}
+	var req createPolicyRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeProblem(w, r, http.StatusBadRequest, "INVALID_REQUEST", "Invalid request", "invalid JSON body")
+		return
+	}
+	var strategy *domain.Strategy
+	if req.Strategy != nil {
+		value := domain.Strategy(*req.Strategy)
+		strategy = &value
+	}
+	policy, createdNew, err := h.service.EditPolicy(r.Context(), application.EditPolicyCommand{
+		TenantID: principal.TenantID, PolicyID: chi.URLParam(r, "id"),
+		Strategy: strategy, AllowedProviders: req.AllowedProviders,
+		MinSuccessRate: req.MinSuccessRate, MaxLatencyP95Ms: req.MaxLatencyP95Ms,
+	})
+	if err != nil {
+		h.writeRoutingError(w, r, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if createdNew {
+		w.WriteHeader(http.StatusCreated)
+	}
 	_ = json.NewEncoder(w).Encode(toPolicyResponse(policy))
 }
 
@@ -161,7 +203,7 @@ func (h *Handler) getRouting(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "Unauthorized", "authentication is required")
 		return
 	}
-	if err := h.authorizer.Allow(principal, string(identitydomain.ScopePaymentsRead)); err != nil {
+	if err := h.authorizer.Allow(principal, string(identitydomain.ScopeRoutingRead)); err != nil {
 		writeProblem(w, r, http.StatusForbidden, "FORBIDDEN", "Forbidden", "the authenticated principal lacks the required permission")
 		return
 	}
@@ -181,9 +223,10 @@ func (h *Handler) getRouting(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{
-		"provider_id": decision.ProviderID, "policy_id": decision.PolicyID,
-		"policy_version": decision.PolicyVersion, "ranked": decision.Ranked,
-		"excluded": decision.Excluded, "explanation": decision.Explanation,
+		"operation": decision.Operation, "provider_id": decision.ProviderID,
+		"policy_id": decision.PolicyID, "policy_version": decision.PolicyVersion,
+		"ranked": decision.Ranked, "excluded": decision.Excluded,
+		"explanation": decision.Explanation,
 	})
 }
 

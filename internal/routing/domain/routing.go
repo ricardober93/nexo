@@ -61,10 +61,14 @@ type Candidate struct {
 	MinAmountMinor int64
 	MaxAmountMinor int64
 	Healthy        bool
-	SuccessRate    float64
-	LatencyP95Ms   int
-	CostFixedMinor int64
-	CostBps        int64
+	CircuitOpen    bool
+	// MetricsDefaulted reports that no traffic was observed in the window and
+	// the configured default success rate and latency were used.
+	MetricsDefaulted bool
+	SuccessRate      float64
+	LatencyP95Ms     int
+	CostFixedMinor   int64
+	CostBps          int64
 }
 
 // RouteInput is the deterministic input of a routing decision.
@@ -85,6 +89,7 @@ type Exclusion struct {
 
 // Decision is the persisted explanation of a routing decision.
 type Decision struct {
+	Operation     string
 	ProviderID    string
 	PolicyID      string
 	PolicyVersion int
@@ -108,7 +113,11 @@ func Route(input RouteInput, policy Policy) (Decision, error) {
 	}
 	eligible := make([]Candidate, 0, len(input.Candidates))
 	excluded := make([]Exclusion, 0)
+	defaulted := make([]string, 0)
 	for _, c := range input.Candidates {
+		if c.MetricsDefaulted {
+			defaulted = append(defaulted, c.ProviderID)
+		}
 		reason := exclusionReason(c, allowed, required, input.Amount, policy)
 		if reason != "" {
 			excluded = append(excluded, Exclusion{ProviderID: c.ProviderID, Reason: reason})
@@ -118,9 +127,9 @@ func Route(input RouteInput, policy Policy) (Decision, error) {
 	}
 	if len(eligible) == 0 {
 		return Decision{
-			PolicyID: policy.ID, PolicyVersion: policy.Version,
+			Operation: input.Operation, PolicyID: policy.ID, PolicyVersion: policy.Version,
 			Ranked: []string{}, Excluded: excluded,
-			Explanation: fmt.Sprintf("policy %s v%d (%s): no eligible providers", policy.ID, policy.Version, policy.Strategy),
+			Explanation: formatExplanation(policy, input.Operation, "", nil, excluded, defaulted),
 		}, ErrNoEligibleProviders
 	}
 	sort.SliceStable(eligible, func(i, j int) bool {
@@ -147,18 +156,35 @@ func Route(input RouteInput, policy Policy) (Decision, error) {
 		ranked = append(ranked, c.ProviderID)
 	}
 	selected := eligible[0]
-	explanation := fmt.Sprintf("policy %s v%d strategy %s selected %s; ranked [%s]; excluded [%s]",
-		policy.ID, policy.Version, policy.Strategy, selected.ProviderID,
-		strings.Join(ranked, ","), formatExclusions(excluded))
 	return Decision{
-		ProviderID: selected.ProviderID, PolicyID: policy.ID, PolicyVersion: policy.Version,
-		Ranked: ranked, Excluded: excluded, Explanation: explanation,
+		Operation: input.Operation, ProviderID: selected.ProviderID,
+		PolicyID: policy.ID, PolicyVersion: policy.Version,
+		Ranked: ranked, Excluded: excluded,
+		Explanation: formatExplanation(policy, input.Operation, selected.ProviderID, ranked, excluded, defaulted),
 	}, nil
+}
+
+func formatExplanation(policy Policy, operation, selected string, ranked []string, excluded []Exclusion, defaulted []string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "policy %s v%d strategy %s operation %s", policy.ID, policy.Version, policy.Strategy, operation)
+	if selected == "" {
+		b.WriteString(": no eligible providers")
+	} else {
+		fmt.Fprintf(&b, " selected %s; ranked [%s]", selected, strings.Join(ranked, ","))
+	}
+	fmt.Fprintf(&b, "; excluded [%s]", formatExclusions(excluded))
+	if len(defaulted) > 0 {
+		fmt.Fprintf(&b, "; defaults [%s] (no traffic in window)", strings.Join(defaulted, ","))
+	}
+	return b.String()
 }
 
 func exclusionReason(c Candidate, allowed map[string]bool, required []string, amount Amount, policy Policy) string {
 	if len(allowed) > 0 && !allowed[c.ProviderID] {
 		return "not_allowed_by_policy"
+	}
+	if c.CircuitOpen {
+		return "circuit_open"
 	}
 	if !c.Healthy {
 		return "unhealthy"

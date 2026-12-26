@@ -33,7 +33,8 @@ func roleAllows(role identitydomain.Role, action string) bool {
 		switch identitydomain.Scope(action) {
 		case identitydomain.ScopePaymentsRead, identitydomain.ScopePaymentsWrite,
 			identitydomain.ScopeLedgerRead, identitydomain.ScopeReconciliationRead,
-			identitydomain.ScopeReconciliationWrite, identitydomain.ScopeWebhooksWrite, identitydomain.ScopeRiskWrite:
+			identitydomain.ScopeReconciliationWrite, identitydomain.ScopeWebhooksWrite,
+			identitydomain.ScopeRiskWrite, identitydomain.ScopeRoutingRead, identitydomain.ScopeRoutingWrite:
 			return true
 		default:
 			return false
@@ -41,7 +42,7 @@ func roleAllows(role identitydomain.Role, action string) bool {
 	case identitydomain.RoleViewer:
 		switch identitydomain.Scope(action) {
 		case identitydomain.ScopePaymentsRead, identitydomain.ScopeLedgerRead,
-			identitydomain.ScopeReconciliationRead:
+			identitydomain.ScopeReconciliationRead, identitydomain.ScopeRoutingRead:
 			return true
 		default:
 			return false

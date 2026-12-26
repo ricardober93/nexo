@@ -516,6 +516,12 @@ func validateResponse(t *testing.T, method, pathTemplate string, resp apiRespons
 		op = pathItem.Get
 	case http.MethodPost:
 		op = pathItem.Post
+	case http.MethodPatch:
+		op = pathItem.Patch
+	case http.MethodPut:
+		op = pathItem.Put
+	case http.MethodDelete:
+		op = pathItem.Delete
 	}
 	if op == nil {
 		t.Fatalf("openapi: %s %s is not documented", method, pathTemplate)

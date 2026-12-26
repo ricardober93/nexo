@@ -995,6 +995,50 @@ paths:
           $ref: '#/components/responses/Problem'
         '500':
           $ref: '#/components/responses/Problem'
+  /v1/routing/policies/{id}:
+    patch:
+      operationId: editRoutingPolicy
+      summary: Edita un borrador o crea una nueva version borrador de una politica activa
+      security:
+        - bearerAuth: []
+        - apiKeyAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EditRoutingPolicyRequest'
+      responses:
+        '200':
+          description: Borrador actualizado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RoutingPolicy'
+        '201':
+          description: Nueva version borrador creada a partir de una politica activa
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RoutingPolicy'
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '409':
+          $ref: '#/components/responses/Problem'
+        '500':
+          $ref: '#/components/responses/Problem'
 components:
   securitySchemes:
     bearerAuth:
@@ -1348,7 +1392,7 @@ components:
           type: array
           items:
             type: string
-            enum: [payments:read, payments:write, ledger:read, reconciliation:read, reconciliation:write, webhooks:write, risk:write]
+            enum: [payments:read, payments:write, ledger:read, reconciliation:read, reconciliation:write, webhooks:write, risk:write, routing:read, routing:write]
         prefix:
           type: string
         created_at:
@@ -1375,7 +1419,7 @@ components:
           type: array
           items:
             type: string
-            enum: [payments:read, payments:write, ledger:read, reconciliation:read, reconciliation:write, webhooks:write, risk:write]
+            enum: [payments:read, payments:write, ledger:read, reconciliation:read, reconciliation:write, webhooks:write, risk:write, routing:read, routing:write]
     CreateAPIKeyResponse:
       type: object
       additionalProperties: false
@@ -1619,8 +1663,10 @@ components:
     RoutingDecision:
       type: object
       additionalProperties: false
-      required: [provider_id, policy_id, policy_version, ranked, excluded, explanation]
+      required: [operation, provider_id, policy_id, policy_version, ranked, excluded, explanation]
       properties:
+        operation:
+          type: string
         provider_id:
           type: string
         policy_id:
@@ -1663,6 +1709,24 @@ components:
           minimum: 0
         copy_from:
           type: string
+    EditRoutingPolicyRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        strategy:
+          type: string
+          enum: [COST, LATENCY, SUCCESS_RATE]
+        allowed_providers:
+          type: array
+          items:
+            type: string
+        min_success_rate:
+          type: number
+          minimum: 0
+          maximum: 1
+        max_latency_p95_ms:
+          type: integer
+          minimum: 0
     RoutingPolicy:
       type: object
       additionalProperties: false

@@ -74,6 +74,11 @@ type Config struct {
 	RateLimitTenantRequests int
 	RateLimitAPIKeyRequests int
 	RateLimitWindow         time.Duration
+	RoutingHealthWindow     time.Duration
+	RoutingBreakerFailures  int
+	RoutingBreakerOpen      time.Duration
+	RoutingDefaultSuccess   float64
+	RoutingDefaultLatencyMS int
 	CaptureFeeBPS           int64
 	CaptureFeeFixedMinor    int64
 	CaptureFeeOverrides     []CaptureFeeOverride
@@ -122,6 +127,11 @@ func FromEnv() (Config, error) {
 		RateLimitTenantRequests: 600,
 		RateLimitAPIKeyRequests: 0,
 		RateLimitWindow:         60 * time.Second,
+		RoutingHealthWindow:     5 * time.Minute,
+		RoutingBreakerFailures:  5,
+		RoutingBreakerOpen:      30 * time.Second,
+		RoutingDefaultSuccess:   1,
+		RoutingDefaultLatencyMS: 0,
 		CaptureFeeBPS:           300,
 		CaptureFeeFixedMinor:    0,
 	}
@@ -260,6 +270,21 @@ func FromEnv() (Config, error) {
 	if cfg.RateLimitWindow, err = durationMillisEnv("NEXO_RATE_LIMIT_WINDOW_MS", cfg.RateLimitWindow, false); err != nil {
 		return Config{}, err
 	}
+	if cfg.RoutingHealthWindow, err = durationMillisEnv("NEXO_ROUTING_HEALTH_WINDOW_MS", cfg.RoutingHealthWindow, false); err != nil {
+		return Config{}, err
+	}
+	if cfg.RoutingBreakerOpen, err = durationMillisEnv("NEXO_ROUTING_BREAKER_OPEN_MS", cfg.RoutingBreakerOpen, false); err != nil {
+		return Config{}, err
+	}
+	if cfg.RoutingBreakerFailures, err = nonNegativeIntEnv("NEXO_ROUTING_BREAKER_FAILURES", cfg.RoutingBreakerFailures); err != nil {
+		return Config{}, err
+	}
+	if cfg.RoutingDefaultSuccess, err = successRateEnv("NEXO_ROUTING_DEFAULT_SUCCESS_RATE", cfg.RoutingDefaultSuccess); err != nil {
+		return Config{}, err
+	}
+	if cfg.RoutingDefaultLatencyMS, err = nonNegativeIntEnv("NEXO_ROUTING_DEFAULT_LATENCY_P95_MS", cfg.RoutingDefaultLatencyMS); err != nil {
+		return Config{}, err
+	}
 
 	if cfg.AuthIssuer == "" || cfg.AuthAudience == "" {
 		return Config{}, fmt.Errorf("NEXO_AUTH_ISSUER and NEXO_AUTH_AUDIENCE must not be empty")
@@ -307,6 +332,30 @@ func nonNegativeInt64Env(key string, fallback int64) (int64, error) {
 	}
 	value, err := strconv.ParseInt(raw, 10, 64)
 	if err != nil || value < 0 {
+		return 0, fmt.Errorf("%s: invalid value %q", key, raw)
+	}
+	return value, nil
+}
+
+func nonNegativeIntEnv(key string, fallback int) (int, error) {
+	raw, ok := os.LookupEnv(key)
+	if !ok || raw == "" {
+		return fallback, nil
+	}
+	value, err := strconv.Atoi(raw)
+	if err != nil || value < 0 {
+		return 0, fmt.Errorf("%s: invalid value %q", key, raw)
+	}
+	return value, nil
+}
+
+func successRateEnv(key string, fallback float64) (float64, error) {
+	raw, ok := os.LookupEnv(key)
+	if !ok || raw == "" {
+		return fallback, nil
+	}
+	value, err := strconv.ParseFloat(raw, 64)
+	if err != nil || value < 0 || value > 1 {
 		return 0, fmt.Errorf("%s: invalid value %q", key, raw)
 	}
 	return value, nil

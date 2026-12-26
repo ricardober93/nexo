@@ -72,6 +72,9 @@ type AttemptRepository interface {
 	Update(ctx context.Context, a domain.PaymentAttempt) error
 	ListByPayment(ctx context.Context, tenantID, paymentID string, after *AttemptCursor, limit int) ([]domain.PaymentAttempt, error)
 	LatestByPayment(ctx context.Context, tenantID, paymentID string) (domain.PaymentAttempt, error)
+	// AuthorizationProvider returns the provider of the successful AUTHORIZE
+	// attempt so later operations stay on the same provider.
+	AuthorizationProvider(ctx context.Context, tenantID, paymentID string) (string, error)
 }
 
 // HistoryRepository appends immutable status transitions.

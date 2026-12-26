@@ -111,6 +111,90 @@ func (r *Registry) List(ctx context.Context) ([]Capabilities, error) {
 	return out, nil
 }
 
+// Authorize delegates to the gateway of the requested provider.
+func (r *Registry) Authorize(ctx context.Context, req AuthorizeRequest) (OperationResult, error) {
+	g, err := r.Gateway(req.ProviderID)
+	if err != nil {
+		return OperationResult{}, err
+	}
+	return g.Authorize(ctx, req)
+}
+
+// Capture delegates to the gateway of the requested provider.
+func (r *Registry) Capture(ctx context.Context, req CaptureRequest) (OperationResult, error) {
+	g, err := r.Gateway(req.ProviderID)
+	if err != nil {
+		return OperationResult{}, err
+	}
+	return g.Capture(ctx, req)
+}
+
+// Cancel delegates to the gateway of the requested provider.
+func (r *Registry) Cancel(ctx context.Context, req CancelRequest) (OperationResult, error) {
+	g, err := r.Gateway(req.ProviderID)
+	if err != nil {
+		return OperationResult{}, err
+	}
+	return g.Cancel(ctx, req)
+}
+
+// Refund delegates to the gateway of the requested provider.
+func (r *Registry) Refund(ctx context.Context, req RefundRequest) (OperationResult, error) {
+	g, err := r.Gateway(req.ProviderID)
+	if err != nil {
+		return OperationResult{}, err
+	}
+	return g.Refund(ctx, req)
+}
+
+// GetStatus delegates to the gateway of the requested provider.
+func (r *Registry) GetStatus(ctx context.Context, req StatusRequest) (OperationResult, error) {
+	g, err := r.Gateway(req.ProviderID)
+	if err != nil {
+		return OperationResult{}, err
+	}
+	return g.GetStatus(ctx, req)
+}
+
+// MultiGateway implements Gateway and StatementClient by dispatching each
+// request to the gateway of the requested provider.
+type MultiGateway struct {
+	registry          *Registry
+	defaultProviderID string
+}
+
+// NewMultiGateway builds a multi-provider gateway over a registry.
+func NewMultiGateway(registry *Registry, defaultProviderID string) *MultiGateway {
+	return &MultiGateway{registry: registry, defaultProviderID: defaultProviderID}
+}
+
+func (m *MultiGateway) Authorize(ctx context.Context, req AuthorizeRequest) (OperationResult, error) {
+	return m.registry.Authorize(ctx, req)
+}
+func (m *MultiGateway) Capture(ctx context.Context, req CaptureRequest) (OperationResult, error) {
+	return m.registry.Capture(ctx, req)
+}
+func (m *MultiGateway) Cancel(ctx context.Context, req CancelRequest) (OperationResult, error) {
+	return m.registry.Cancel(ctx, req)
+}
+func (m *MultiGateway) Refund(ctx context.Context, req RefundRequest) (OperationResult, error) {
+	return m.registry.Refund(ctx, req)
+}
+func (m *MultiGateway) GetStatus(ctx context.Context, req StatusRequest) (OperationResult, error) {
+	return m.registry.GetStatus(ctx, req)
+}
+func (m *MultiGateway) Capabilities(ctx context.Context) (Capabilities, error) {
+	return m.registry.Capabilities(ctx, m.defaultProviderID)
+}
+func (m *MultiGateway) Statement(ctx context.Context, providerID string, from, to time.Time) ([]StatementLine, error) {
+	return m.registry.Statement(ctx, providerID, from, to)
+}
+
+var (
+	_ Gateway         = (*MultiGateway)(nil)
+	_ StatementClient = (*MultiGateway)(nil)
+)
+
 // Statement implements StatementClient against the selected provider.
 func (r *Registry) Statement(ctx context.Context, providerID string, from, to time.Time) ([]StatementLine, error) {
 	entry, ok := r.entries[providerID]
@@ -199,6 +283,9 @@ func validateCapabilities(providerID string, caps Capabilities) error {
 	}
 	if caps.MinAmountMinor <= 0 || caps.MaxAmountMinor <= 0 || caps.MaxAmountMinor < caps.MinAmountMinor {
 		return fmt.Errorf("providers: %s capabilities have invalid amount range [%d, %d]", providerID, caps.MinAmountMinor, caps.MaxAmountMinor)
+	}
+	if caps.CostFixedMinor < 0 || caps.CostBps < 0 || caps.CostBps > 10000 {
+		return fmt.Errorf("providers: %s capabilities have invalid cost fixed=%d bps=%d", providerID, caps.CostFixedMinor, caps.CostBps)
 	}
 	return nil
 }

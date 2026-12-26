@@ -54,6 +54,8 @@ type ProviderConfig struct {
 	Operations      []Operation
 	MinAmountMinor  int64
 	MaxAmountMinor  int64
+	CostFixedMinor  int64
+	CostBps         int64
 	ReferencePrefix string
 	DefaultLatency  time.Duration
 }

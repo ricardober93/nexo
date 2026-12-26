@@ -14,6 +14,13 @@ CREATE TABLE routing_policies (
 
 CREATE UNIQUE INDEX routing_policies_active_idx ON routing_policies (tenant_id) WHERE status = 'ACTIVE';
 
+-- Default active policy for existing tenants. The seed runs before enabling
+-- RLS so a non-superuser migration role is not blocked by the tenant policy.
+INSERT INTO routing_policies (id, tenant_id, version, status, strategy, config, created_at, activated_at)
+SELECT 'rpol_default_' || id, id, 1, 'ACTIVE', 'COST', '{}'::jsonb, now(), now()
+FROM identity_tenants
+ON CONFLICT DO NOTHING;
+
 ALTER TABLE routing_policies ENABLE ROW LEVEL SECURITY;
 ALTER TABLE routing_policies FORCE ROW LEVEL SECURITY;
 CREATE POLICY routing_policies_tenant_isolation ON routing_policies
@@ -44,12 +51,6 @@ ALTER TABLE routing_decisions FORCE ROW LEVEL SECURITY;
 CREATE POLICY routing_decisions_tenant_isolation ON routing_decisions
     USING (tenant_id = current_setting('app.tenant_id', true))
     WITH CHECK (tenant_id = current_setting('app.tenant_id', true));
-
--- Default active policy for existing tenants.
-INSERT INTO routing_policies (id, tenant_id, version, status, strategy, config, created_at, activated_at)
-SELECT 'rpol_default_' || id, id, 1, 'ACTIVE', 'COST', '{}'::jsonb, now(), now()
-FROM identity_tenants
-ON CONFLICT DO NOTHING;
 
 -- +goose Down
 DROP POLICY IF EXISTS routing_decisions_tenant_isolation ON routing_decisions;

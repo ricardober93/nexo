@@ -238,6 +238,20 @@ func (r *fakeAttempts) LatestByPayment(ctx context.Context, tenantID, paymentID 
 	return all[len(all)-1], nil
 }
 
+func (r *fakeAttempts) AuthorizationProvider(ctx context.Context, tenantID, paymentID string) (string, error) {
+	all, err := r.ListByPayment(ctx, tenantID, paymentID, nil, 0)
+	if err != nil {
+		return "", err
+	}
+	for i := len(all) - 1; i >= 0; i-- {
+		a := all[i]
+		if a.Operation == domain.OperationAuthorize && a.Status == domain.AttemptSucceeded {
+			return a.ProviderID, nil
+		}
+	}
+	return "", ErrAttemptNotFound
+}
+
 func (r *fakeAttempts) ListByPayment(_ context.Context, tenantID, paymentID string, after *AttemptCursor, limit int) ([]domain.PaymentAttempt, error) {
 	var out []domain.PaymentAttempt
 	for _, a := range r.items {
