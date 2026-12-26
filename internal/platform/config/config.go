@@ -85,6 +85,7 @@ type Config struct {
 	ProviderBreakerHalfOpenCalls  int
 	ProviderBulkheadMaxConcurrent int
 	ProviderBulkheadMaxWait       time.Duration
+	WorkersMaxGoroutines          int
 	CaptureFeeBPS                 int64
 	CaptureFeeFixedMinor          int64
 	CaptureFeeOverrides           []CaptureFeeOverride
@@ -144,6 +145,7 @@ func FromEnv() (Config, error) {
 		ProviderBreakerHalfOpenCalls:  1,
 		ProviderBulkheadMaxConcurrent: 10,
 		ProviderBulkheadMaxWait:       100 * time.Millisecond,
+		WorkersMaxGoroutines:          4,
 		CaptureFeeBPS:                 300,
 		CaptureFeeFixedMinor:          0,
 	}
@@ -313,6 +315,9 @@ func FromEnv() (Config, error) {
 		return Config{}, err
 	}
 	if cfg.ProviderBulkheadMaxWait, err = durationMillisEnv("NEXO_PROVIDER_BULKHEAD_MAX_WAIT_MS", cfg.ProviderBulkheadMaxWait, true); err != nil {
+		return Config{}, err
+	}
+	if cfg.WorkersMaxGoroutines, err = intEnv("NEXO_WORKERS_MAX_GOROUTINES", cfg.WorkersMaxGoroutines); err != nil {
 		return Config{}, err
 	}
 

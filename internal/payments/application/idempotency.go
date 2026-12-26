@@ -79,6 +79,10 @@ type IdempotencyStore interface {
 	// lease expired (or was never set), increments their attempts and returns
 	// them owned by ownerID until leaseExpiresAt.
 	ClaimExpired(ctx context.Context, now time.Time, ownerID string, leaseExpiresAt time.Time, limit int) ([]IdempotencyRecord, error)
+	// ClaimUnknown atomically leases up to limit COMPLETED authorization
+	// records whose payment is UNKNOWN, reusing the lease columns so two
+	// workers do not resolve the same payment concurrently.
+	ClaimUnknown(ctx context.Context, now time.Time, ownerID string, leaseExpiresAt time.Time, limit int) ([]IdempotencyRecord, error)
 	// Release renews the lease of a record only when it is still owned by
 	// ownerID, so a worker never overwrites a lease claimed by another one.
 	Release(ctx context.Context, tenantID, operation, key, ownerID string, leaseExpiresAt time.Time) error

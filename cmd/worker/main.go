@@ -246,6 +246,7 @@ func run() error {
 		"reconciliation_batch_size", cfg.ReconciliationBatchSize,
 		"outbox_relay_interval_ms", cfg.OutboxRelayInterval.Milliseconds(),
 		"outbox_relay_batch_size", cfg.OutboxRelayBatchSize,
+		"workers_max_goroutines", cfg.WorkersMaxGoroutines,
 		"kafka_brokers", len(cfg.KafkaBrokers),
 	)
 
@@ -259,7 +260,7 @@ func run() error {
 		reconciliationTicker := time.NewTicker(cfg.ReconciliationInterval)
 		defer reconciliationTicker.Stop()
 		for {
-			runRecovery(runCtx, recovery, reconciliationService, metrics, logger, cfg.RecoveryBatchSize, cfg.ReconciliationBatchSize)
+			runRecovery(runCtx, recovery, reconciliationService, metrics, logger, cfg.RecoveryBatchSize, cfg.ReconciliationBatchSize, cfg.WorkersMaxGoroutines)
 			select {
 			case <-ctx.Done():
 				return
@@ -323,30 +324,17 @@ func run() error {
 	logger.Info("worker_stopping", "timeout_ms", cfg.ShutdownTimeout.Milliseconds())
 	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
 	defer cancelShutdown()
-	select {
-	case <-done:
-	case <-shutdownCtx.Done():
-		cancelRun()
-		<-done
+	waitForShutdown := func(name string, finished <-chan struct{}) {
+		select {
+		case <-finished:
+		case <-shutdownCtx.Done():
+			logger.Error("worker_shutdown_timeout", "task", name)
+		}
 	}
-	select {
-	case <-relayDone:
-	case <-shutdownCtx.Done():
-		cancelRun()
-		<-relayDone
-	}
-	select {
-	case <-consumersDone:
-	case <-shutdownCtx.Done():
-		cancelRun()
-		<-consumersDone
-	}
-	select {
-	case <-webhookDone:
-	case <-shutdownCtx.Done():
-		cancelRun()
-		<-webhookDone
-	}
+	waitForShutdown("recovery", done)
+	waitForShutdown("outbox_relay", relayDone)
+	waitForShutdown("event_consumers", consumersDone)
+	waitForShutdown("webhook_dispatcher", webhookDone)
 	if kafkaBroker != nil {
 		_ = kafkaBroker.Close()
 	}
@@ -365,57 +353,107 @@ func runRecovery(
 	},
 	batchSize int,
 	reconciliationBatchSize int,
+	maxGoroutines int,
 ) {
-	report, err := recovery.RecoverPending(ctx, batchSize)
-	if err != nil {
-		if ctx.Err() != nil {
+	if maxGoroutines <= 0 {
+		maxGoroutines = 4
+	}
+	sem := make(chan struct{}, maxGoroutines)
+	runBounded := func(task func()) {
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
 			return
 		}
-		logger.Error("recovery_failed", "error", err)
-	} else if report.Scanned > 0 {
-		snapshot := metrics.Snapshot()
-		logger.Info("recovery_run",
-			"scanned", report.Scanned,
-			"completed", report.Completed,
-			"retried", report.Retried,
-			"still_unknown", report.StillUnknown,
-			"keys_in_progress", snapshot.KeysInProgress,
-			"keys_recovered", snapshot.KeysRecovered,
-			"keys_retried", snapshot.KeysRetried,
-			"keys_still_unknown", snapshot.KeysStillUnknown,
-		)
+		defer func() { <-sem }()
+		task()
 	}
+	recoverPending := func() {
+		report, err := recovery.RecoverPending(ctx, batchSize)
+		if err != nil {
+			if ctx.Err() == nil {
+				logger.Error("recovery_failed", "error", err)
+			}
+			return
+		}
+		if report.Scanned > 0 {
+			snapshot := metrics.Snapshot()
+			logger.Info("recovery_run",
+				"scanned", report.Scanned,
+				"completed", report.Completed,
+				"retried", report.Retried,
+				"still_unknown", report.StillUnknown,
+				"keys_in_progress", snapshot.KeysInProgress,
+				"keys_recovered", snapshot.KeysRecovered,
+				"keys_retried", snapshot.KeysRetried,
+				"keys_still_unknown", snapshot.KeysStillUnknown,
+			)
+		}
+	}
+	resolveRefunds := func() {
+		report, err := recovery.ResolveOpenRefunds(ctx, batchSize)
+		if err != nil {
+			if ctx.Err() == nil {
+				logger.Error("refund_recovery_failed", "error", err)
+			}
+			return
+		}
+		if report.Scanned > 0 {
+			logger.Info("refund_recovery_run",
+				"scanned", report.Scanned,
+				"completed", report.Completed,
+				"still_unknown", report.StillUnknown,
+			)
+		}
+	}
+	// Pending idempotency keys and refunds are independent and run bounded by
+	// maxGoroutines. Reconciliation runs before ResolveUnknown so a discrepancy
+	// resolved from statements is not raced by the provider-status resolver;
+	// ResolveUnknown then reconciles any stale 202 response left by that path.
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		runBounded(recoverPending)
+	}()
+	go func() {
+		defer wg.Done()
+		runBounded(resolveRefunds)
+	}()
+	wg.Wait()
 
-	refundReport, err := recovery.ResolveOpenRefunds(ctx, batchSize)
-	if err != nil {
-		if ctx.Err() != nil {
+	runBounded(func() {
+		report, err := reconciliation.ExecutePending(ctx, reconciliationBatchSize)
+		if err != nil {
+			if ctx.Err() == nil {
+				logger.Error("reconciliation_failed", "error", err)
+			}
 			return
 		}
-		logger.Error("refund_recovery_failed", "error", err)
-		return
-	}
-	if refundReport.Scanned > 0 {
-		logger.Info("refund_recovery_run",
-			"scanned", refundReport.Scanned,
-			"completed", refundReport.Completed,
-			"still_unknown", refundReport.StillUnknown,
-		)
-	}
-
-	reconReport, err := reconciliation.ExecutePending(ctx, reconciliationBatchSize)
-	if err != nil {
-		if ctx.Err() != nil {
+		if report.Scanned > 0 {
+			logger.Info("reconciliation_run",
+				"scanned", report.Scanned,
+				"completed", report.Completed,
+				"failed", report.Failed,
+			)
+		}
+	})
+	runBounded(func() {
+		report, err := recovery.ResolveUnknown(ctx, batchSize)
+		if err != nil {
+			if ctx.Err() == nil {
+				logger.Error("unknown_recovery_failed", "error", err)
+			}
 			return
 		}
-		logger.Error("reconciliation_failed", "error", err)
-	}
-	if reconReport.Scanned > 0 {
-		logger.Info("reconciliation_run",
-			"scanned", reconReport.Scanned,
-			"completed", reconReport.Completed,
-			"failed", reconReport.Failed,
-		)
-	}
+		if report.Scanned > 0 {
+			logger.Info("unknown_recovery_run",
+				"scanned", report.Scanned,
+				"resolved", report.Resolved,
+				"still_unknown", report.StillUnknown,
+			)
+		}
+	})
 }
 
 func buildGateway(cfg config.Config) (providers.Gateway, error) {

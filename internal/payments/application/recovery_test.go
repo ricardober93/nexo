@@ -388,3 +388,129 @@ func TestRecoveryDoesNotReleaseLeaseOwnedByAnotherWorker(t *testing.T) {
 		t.Fatalf("lease reclaimed by another worker was overwritten: %+v", rec)
 	}
 }
+
+func TestResolveUnknownAuthorizedFromProviderStatus(t *testing.T) {
+	h, payment := unknownAuthorizationHarness(t, "unknown-resolve-auth")
+	attemptBefore, err := h.attempts.LatestByPayment(context.Background(), "ten_1", payment.ID)
+	if err != nil {
+		t.Fatalf("LatestByPayment() unexpected error = %v", err)
+	}
+	attemptID := attemptBefore.ID
+	h.gateway.statusResults = []providers.OperationResult{{
+		Status:            providers.StatusSucceeded,
+		ProviderReference: "ref_unknown_auth",
+	}}
+	recovery := newRecovery(t, h, nil)
+	report, err := recovery.ResolveUnknown(context.Background(), 10)
+	if err != nil {
+		t.Fatalf("ResolveUnknown() unexpected error = %v", err)
+	}
+	if report.Scanned != 1 || report.Resolved != 1 || report.Completed != 1 || report.StillUnknown != 0 {
+		t.Fatalf("report = %+v, want Scanned=1 Resolved=1", report)
+	}
+	if len(h.gateway.calls) != 1 {
+		t.Fatalf("authorize calls = %d, want 1 (no second charge)", len(h.gateway.calls))
+	}
+	if len(h.gateway.statusCalls) != 1 {
+		t.Fatalf("status calls = %d, want 1", len(h.gateway.statusCalls))
+	}
+	statusReq := h.gateway.statusCalls[0]
+	if statusReq.ProviderID != "stub" || statusReq.IdempotencyKey != attemptID {
+		t.Fatalf("status request = %+v, want key %s", statusReq, attemptID)
+	}
+	current, err := h.payments.Get(context.Background(), "ten_1", payment.ID)
+	if err != nil {
+		t.Fatalf("Get() unexpected error = %v", err)
+	}
+	if current.Status != domain.PaymentAuthorized {
+		t.Fatalf("payment = %+v, want AUTHORIZED", current)
+	}
+	attempt, err := h.attempts.GetForUpdate(context.Background(), "ten_1", attemptID)
+	if err != nil {
+		t.Fatalf("attempt lookup error = %v", err)
+	}
+	if attempt.Status != domain.AttemptSucceeded || attempt.ProviderReference != "ref_unknown_auth" {
+		t.Fatalf("attempt = %+v", attempt)
+	}
+	op := h.providerOps.items[providerOpKey("ten_1", attemptID)]
+	if op.State != ProviderOperationSucceeded || op.ProviderReference != "ref_unknown_auth" {
+		t.Fatalf("provider operation = %+v", op)
+	}
+	rec := h.idempotency.items[idempotencyStorageKey("ten_1", OperationAuthorizePayment, "unknown-resolve-auth")]
+	if rec.State != IdempotencyCompleted || rec.ResponseStatus != 200 || rec.OwnerID != "" || rec.LeaseExpiresAt != nil {
+		t.Fatalf("idempotency record = %+v", rec)
+	}
+	wantBody := []byte(fmt.Sprintf("authorized:%s:AUTHORIZED:%d", payment.ID, current.Version))
+	if !bytes.Equal(rec.ResponseBody, wantBody) {
+		t.Fatalf("stored body = %q, want %q", rec.ResponseBody, wantBody)
+	}
+	last := h.history.transitions[len(h.history.transitions)-1]
+	if last.Reason != "recovery_authorization_succeeded" || last.To != domain.PaymentAuthorized {
+		t.Fatalf("last transition = %+v", last)
+	}
+	// A second run does not reclaim the resolved record.
+	second, err := recovery.ResolveUnknown(context.Background(), 10)
+	if err != nil || second.Scanned != 0 {
+		t.Fatalf("second ResolveUnknown() = %+v, %v, want Scanned=0", second, err)
+	}
+}
+
+func TestResolveUnknownNotFoundFailsAttemptAndReleasesLease(t *testing.T) {
+	h, payment := unknownAuthorizationHarness(t, "unknown-resolve-not-found")
+	attemptBefore, err := h.attempts.LatestByPayment(context.Background(), "ten_1", payment.ID)
+	if err != nil {
+		t.Fatalf("LatestByPayment() unexpected error = %v", err)
+	}
+	attemptID := attemptBefore.ID
+	h.gateway.statusResults = []providers.OperationResult{{Status: providers.StatusNotFound}}
+	recovery := newRecovery(t, h, nil)
+	report, err := recovery.ResolveUnknown(context.Background(), 10)
+	if err != nil {
+		t.Fatalf("ResolveUnknown() unexpected error = %v", err)
+	}
+	if report.Scanned != 1 || report.Resolved != 1 || report.StillUnknown != 0 {
+		t.Fatalf("report = %+v, want Resolved=1", report)
+	}
+	current, err := h.payments.Get(context.Background(), "ten_1", payment.ID)
+	if err != nil {
+		t.Fatalf("Get() unexpected error = %v", err)
+	}
+	if current.Status != domain.PaymentFailed {
+		t.Fatalf("payment = %+v, want FAILED", current)
+	}
+	attempt, err := h.attempts.GetForUpdate(context.Background(), "ten_1", attemptID)
+	if err != nil {
+		t.Fatalf("attempt lookup error = %v", err)
+	}
+	if attempt.Status != domain.AttemptFailed || attempt.FailureClass != domain.FailureUnavailable {
+		t.Fatalf("attempt = %+v, want FAILED UNAVAILABLE", attempt)
+	}
+	if len(h.gateway.calls) != 1 {
+		t.Fatalf("authorize calls = %d, want 1 (no re-send)", len(h.gateway.calls))
+	}
+}
+
+func TestResolveUnknownUncertainReleasesLeaseForRetry(t *testing.T) {
+	h, payment := unknownAuthorizationHarness(t, "unknown-resolve-uncertain")
+	h.gateway.statusResults = []providers.OperationResult{{Status: providers.StatusUnknown}}
+	recovery := newRecovery(t, h, nil)
+	report, err := recovery.ResolveUnknown(context.Background(), 10)
+	if err != nil {
+		t.Fatalf("ResolveUnknown() unexpected error = %v", err)
+	}
+	if report.Scanned != 1 || report.Resolved != 0 || report.StillUnknown != 1 {
+		t.Fatalf("report = %+v, want StillUnknown=1", report)
+	}
+	current, err := h.payments.Get(context.Background(), "ten_1", payment.ID)
+	if err != nil || current.Status != domain.PaymentUnknown {
+		t.Fatalf("payment = %+v, %v, want UNKNOWN", current, err)
+	}
+	rec := h.idempotency.items[idempotencyStorageKey("ten_1", OperationAuthorizePayment, "unknown-resolve-uncertain")]
+	if rec.OwnerID != "" || rec.LeaseExpiresAt == nil || !rec.LeaseExpiresAt.Equal(fixedNow.Add(10*time.Second)) {
+		t.Fatalf("idempotency record after uncertain resolution = %+v", rec)
+	}
+	second, err := recovery.ResolveUnknown(context.Background(), 10)
+	if err != nil || second.Scanned != 0 {
+		t.Fatalf("second ResolveUnknown() = %+v, %v, want Scanned=0 while lease active", second, err)
+	}
+}

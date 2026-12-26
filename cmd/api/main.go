@@ -235,39 +235,19 @@ func run() error {
 	webhookHandler := webhookhttp.NewHandler(webhookService, logger, authorizer)
 	routingHandler := routinghttp.NewHandler(routingService, logger, authorizer)
 
-	server := &http.Server{
-		Addr:              cfg.HTTPAddr,
-		Handler:           buildRouter(cfg, logger, pool, service, ledgerHandler, reconciliationHandler, webhookHandler, routingHandler, guard, authenticator, apiKeyService, authorizer, devIssuer, limiter),
-		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       15 * time.Second,
-		WriteTimeout:      30 * time.Second,
-		IdleTimeout:       60 * time.Second,
+	server := &httpserver.Server{
+		HTTP: &http.Server{
+			Addr:              cfg.HTTPAddr,
+			Handler:           buildRouter(cfg, logger, pool, service, ledgerHandler, reconciliationHandler, webhookHandler, routingHandler, guard, authenticator, apiKeyService, authorizer, devIssuer, limiter),
+			ReadHeaderTimeout: 5 * time.Second,
+			ReadTimeout:       15 * time.Second,
+			WriteTimeout:      30 * time.Second,
+			IdleTimeout:       60 * time.Second,
+		},
+		ShutdownTimeout: cfg.ShutdownTimeout,
+		Logger:          logger,
 	}
-
-	serveErr := make(chan error, 1)
-	go func() {
-		logger.Info("http_server_started", "addr", cfg.HTTPAddr)
-		serveErr <- server.ListenAndServe()
-	}()
-
-	select {
-	case err := <-serveErr:
-		if errors.Is(err, http.ErrServerClosed) {
-			return nil
-		}
-		return err
-	case <-ctx.Done():
-	}
-
-	logger.Info("http_server_stopping", "timeout_ms", cfg.ShutdownTimeout.Milliseconds())
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
-	defer cancel()
-	if err := server.Shutdown(shutdownCtx); err != nil {
-		_ = server.Close()
-		return fmt.Errorf("graceful shutdown: %w", err)
-	}
-	logger.Info("http_server_stopped")
-	return nil
+	return server.Run(ctx)
 }
 
 func buildRouter(

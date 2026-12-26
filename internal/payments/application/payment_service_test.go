@@ -545,13 +545,45 @@ func (s *fakeIdempotencyStore) ClaimExpired(_ context.Context, now time.Time, ow
 	return out, nil
 }
 
+func (s *fakeIdempotencyStore) ClaimUnknown(_ context.Context, now time.Time, ownerID string, leaseExpiresAt time.Time, limit int) ([]IdempotencyRecord, error) {
+	var candidates []IdempotencyRecord
+	for _, rec := range s.items {
+		if rec.State != IdempotencyCompleted || rec.Operation != OperationAuthorizePayment || rec.ResponseStatus != 202 {
+			continue
+		}
+		if rec.LeaseExpiresAt != nil && rec.LeaseExpiresAt.After(now) {
+			continue
+		}
+		candidates = append(candidates, rec)
+	}
+	sort.Slice(candidates, func(i, j int) bool {
+		if !candidates[i].CreatedAt.Equal(candidates[j].CreatedAt) {
+			return candidates[i].CreatedAt.Before(candidates[j].CreatedAt)
+		}
+		return candidates[i].Key < candidates[j].Key
+	})
+	if limit > 0 && len(candidates) > limit {
+		candidates = candidates[:limit]
+	}
+	out := make([]IdempotencyRecord, 0, len(candidates))
+	for _, rec := range candidates {
+		rec.OwnerID = ownerID
+		lease := leaseExpiresAt
+		rec.LeaseExpiresAt = &lease
+		rec.Attempts++
+		s.items[idempotencyStorageKey(rec.TenantID, rec.Operation, rec.Key)] = rec
+		out = append(out, rec)
+	}
+	return out, nil
+}
+
 func (s *fakeIdempotencyStore) Release(_ context.Context, tenantID, operation, key, ownerID string, leaseExpiresAt time.Time) error {
 	storageKey := idempotencyStorageKey(tenantID, operation, key)
 	rec, ok := s.items[storageKey]
 	if !ok {
 		return ErrIdempotencyRecordNotFound
 	}
-	if rec.State != IdempotencyInProgress || rec.OwnerID != ownerID {
+	if (rec.State != IdempotencyInProgress && rec.State != IdempotencyCompleted) || rec.OwnerID != ownerID {
 		return nil
 	}
 	lease := leaseExpiresAt

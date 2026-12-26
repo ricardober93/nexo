@@ -15,7 +15,7 @@ implemented_by:
     name: "DeepSeek V4.1 Flash"
     version: "1214"
     reasoning_effort: "high"
-last_implementation_at: "2026-12-26T03:40:14Z"
+last_implementation_at: "2026-12-26T04:07:57Z"
 ---
 
 # Resiliencia y failover seguro
@@ -102,15 +102,15 @@ func (s *Server) Run(ctx context.Context) error // deja de aceptar, espera en cu
 - `tests/integration/recovery_unknown_test.go`: proveedor procesa y pierde la respuesta, el pago queda UNKNOWN, el worker consulta estado y lo pasa a AUTHORIZED con una sola autorizacion externa; si el proveedor confirma que no proceso, el pago pasa a FAILED y puede reintentarse; dos workers concurrentes no duplican la resolucion.
 - `internal/platform/httpserver/server_test.go`: el apagado deja de aceptar solicitudes, termina las peticiones en curso dentro del plazo y no deja goroutines colgadas.
 
-- [ ] Implementar `RecoveryService.ResolveUnknown` reutilizando el lease y la consulta `GetStatus` de la idempotencia.
-- [ ] Conectar la recuperacion periodica en `cmd/worker` con limite de goroutines y apagado ordenado.
-- [ ] Implementar el apagado ordenado de `cmd/api` y `cmd/worker` con el plazo configurable y la cancelacion de trabajos en curso.
-- [ ] Anadir la configuracion de recuperacion y apagado a `compose.yaml`.
-- [ ] Escribir las pruebas de integracion de recuperacion de UNKNOWN y de apagado ordenado con Testcontainers.
-- [ ] Verificar typecheck, lint y todas las suites de pruebas con los comandos de verificacion del proyecto, y comprobar el comportamiento de la fase en la app en ejecucion. Corregir los problemas si los hay.
+- [x] Implementar `RecoveryService.ResolveUnknown` reutilizando el lease y la consulta `GetStatus` de la idempotencia.
+- [x] Conectar la recuperacion periodica en `cmd/worker` con limite de goroutines y apagado ordenado.
+- [x] Implementar el apagado ordenado de `cmd/api` y `cmd/worker` con el plazo configurable y la cancelacion de trabajos en curso.
+- [x] Anadir la configuracion de recuperacion y apagado a `compose.yaml`.
+- [x] Escribir las pruebas de integracion de recuperacion de UNKNOWN y de apagado ordenado con Testcontainers.
+- [x] Verificar typecheck, lint y todas las suites de pruebas con los comandos de verificacion del proyecto, y comprobar el comportamiento de la fase en la app en ejecucion. Corregir los problemas si los hay.
 
 ## Next step
 
-Run `/openspec-apply-change` to implement the next phase: Phase 2 (Recuperacion de UNKNOWN y apagado ordenado).
+Solicitar revision independiente de la propuesta completa y, si aprueba, archivarla y sincronizar la spec principal.
 
 Si el proveedor tropieza, el cobro no se duplica: se investiga, se consulta y se resuelve. 🐢 💨

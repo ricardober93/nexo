@@ -81,6 +81,18 @@ type LedgerPosting struct {
 	AmountMinor int64
 }
 
+type PaymentProjection struct {
+	TenantID    string
+	PaymentID   string
+	MerchantID  string
+	Status      string
+	AmountMinor int64
+	Currency    string
+	LastEventID string
+	UpdatedAt   time.Time
+	LastEventAt time.Time
+}
+
 type PaymentsAttempt struct {
 	ID                string
 	TenantID          string
@@ -172,6 +184,31 @@ type PaymentsStatusHistory struct {
 	OccurredAt time.Time
 }
 
+type PlatformDlq struct {
+	ID            string
+	TenantID      string
+	Consumer      string
+	EventID       string
+	Topic         string
+	Payload       []byte
+	Reason        string
+	Attempts      int32
+	CreatedAt     time.Time
+	RedrivenAt    *time.Time
+	AggregateType string
+	AggregateID   string
+	EventVersion  string
+	OccurredAt    time.Time
+	TraceParent   string
+}
+
+type PlatformInbox struct {
+	Consumer    string
+	EventID     string
+	TenantID    string
+	ProcessedAt time.Time
+}
+
 type PlatformOutbox struct {
 	ID            string
 	TenantID      string
@@ -234,6 +271,31 @@ type ReconciliationRun struct {
 	FinishedAt       *time.Time
 }
 
+type RoutingDecision struct {
+	ID                 string
+	TenantID           string
+	PaymentID          string
+	Operation          string
+	PolicyID           string
+	PolicyVersion      int32
+	SelectedProviderID string
+	Ranked             []byte
+	Excluded           []byte
+	Explanation        string
+	CreatedAt          time.Time
+}
+
+type RoutingPolicy struct {
+	ID          string
+	TenantID    string
+	Version     int32
+	Status      string
+	Strategy    string
+	Config      []byte
+	CreatedAt   time.Time
+	ActivatedAt *time.Time
+}
+
 type SimulatorSimulatorFault struct {
 	ProviderID string
 	Operation  string
@@ -256,4 +318,33 @@ type SimulatorSimulatorOperation struct {
 	RefundID          string
 	CreatedAt         time.Time
 	UpdatedAt         time.Time
+}
+
+type WebhooksDelivery struct {
+	ID             string
+	TenantID       string
+	EndpointID     string
+	EventID        string
+	EventType      string
+	Payload        []byte
+	Status         string
+	Attempts       int32
+	NextAttemptAt  time.Time
+	LastStatusCode int32
+	LastError      string
+	CreatedAt      time.Time
+	DeliveredAt    *time.Time
+	LastDurationMs int64
+}
+
+type WebhooksEndpoint struct {
+	ID               string
+	TenantID         string
+	MerchantID       string
+	Url              string
+	EventTypes       []string
+	SecretCiphertext []byte
+	Active           bool
+	CreatedAt        time.Time
+	DeletedAt        *time.Time
 }

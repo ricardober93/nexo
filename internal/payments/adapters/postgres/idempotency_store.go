@@ -165,6 +165,24 @@ func (s *IdempotencyStore) ClaimExpired(ctx context.Context, now time.Time, owne
 	return out, nil
 }
 
+// ClaimUnknown leases COMPLETED authorization records whose payment is UNKNOWN.
+func (s *IdempotencyStore) ClaimUnknown(ctx context.Context, now time.Time, ownerID string, leaseExpiresAt time.Time, limit int) ([]application.IdempotencyRecord, error) {
+	rows, err := s.queries(ctx).ClaimUnknownAuthorizationKeys(ctx, paymentstore.ClaimUnknownAuthorizationKeysParams{
+		LeaseExpiresAt:   &now,
+		Limit:            int32(limit),
+		OwnerID:          ownerID,
+		LeaseExpiresAt_2: &leaseExpiresAt,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("claim unknown authorization keys: %w", err)
+	}
+	out := make([]application.IdempotencyRecord, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, toDomainIdempotency(row))
+	}
+	return out, nil
+}
+
 // Release renews the lease of a record only when ownerID still owns it.
 func (s *IdempotencyStore) Release(ctx context.Context, tenantID, operation, key, ownerID string, leaseExpiresAt time.Time) error {
 	if err := postgres.RequireTenant(tenantID); err != nil {

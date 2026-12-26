@@ -81,6 +81,82 @@ func (q *Queries) ClaimExpiredIdempotencyKeys(ctx context.Context, arg ClaimExpi
 	return items, nil
 }
 
+const claimUnknownAuthorizationKeys = `-- name: ClaimUnknownAuthorizationKeys :many
+WITH candidates AS (
+    SELECT k0.tenant_id, k0.operation, k0.idempotency_key
+    FROM payments_idempotency_keys k0
+    JOIN payments_payment_intents p
+      ON p.tenant_id = k0.tenant_id
+     AND p.id = k0.resource_id
+    WHERE k0.operation = 'payment.authorize'
+      AND k0.state = 'COMPLETED'
+      AND (p.status = 'UNKNOWN' OR k0.response_status = 202)
+      AND (k0.lease_expires_at IS NULL OR k0.lease_expires_at <= $1)
+    ORDER BY p.updated_at ASC, k0.idempotency_key ASC
+    LIMIT $2
+    FOR UPDATE OF k0 SKIP LOCKED
+)
+UPDATE payments_idempotency_keys k
+SET owner_id = $3,
+    lease_expires_at = $4,
+    attempts = k.attempts + 1
+FROM candidates c
+WHERE k.tenant_id = c.tenant_id
+  AND k.operation = c.operation
+  AND k.idempotency_key = c.idempotency_key
+RETURNING k.tenant_id, k.operation, k.idempotency_key, k.request_hash, k.state, k.response_status,
+          k.response_content_type, k.response_body, k.resource_id, k.created_at, k.completed_at,
+          k.expires_at, k.owner_id, k.lease_expires_at, k.attempts
+`
+
+type ClaimUnknownAuthorizationKeysParams struct {
+	LeaseExpiresAt   *time.Time
+	Limit            int32
+	OwnerID          string
+	LeaseExpiresAt_2 *time.Time
+}
+
+func (q *Queries) ClaimUnknownAuthorizationKeys(ctx context.Context, arg ClaimUnknownAuthorizationKeysParams) ([]PaymentsIdempotencyKey, error) {
+	rows, err := q.db.Query(ctx, claimUnknownAuthorizationKeys,
+		arg.LeaseExpiresAt,
+		arg.Limit,
+		arg.OwnerID,
+		arg.LeaseExpiresAt_2,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []PaymentsIdempotencyKey{}
+	for rows.Next() {
+		var i PaymentsIdempotencyKey
+		if err := rows.Scan(
+			&i.TenantID,
+			&i.Operation,
+			&i.IdempotencyKey,
+			&i.RequestHash,
+			&i.State,
+			&i.ResponseStatus,
+			&i.ResponseContentType,
+			&i.ResponseBody,
+			&i.ResourceID,
+			&i.CreatedAt,
+			&i.CompletedAt,
+			&i.ExpiresAt,
+			&i.OwnerID,
+			&i.LeaseExpiresAt,
+			&i.Attempts,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const completeIdempotencyKey = `-- name: CompleteIdempotencyKey :execrows
 UPDATE payments_idempotency_keys
 SET state = 'COMPLETED',
@@ -91,7 +167,7 @@ SET state = 'COMPLETED',
     owner_id = '',
     lease_expires_at = NULL
 WHERE tenant_id = $1 AND operation = $2 AND idempotency_key = $3
-  AND state = 'IN_PROGRESS'
+  AND state IN ('IN_PROGRESS', 'COMPLETED')
 `
 
 type CompleteIdempotencyKeyParams struct {
@@ -174,7 +250,7 @@ SET owner_id = '',
     lease_expires_at = $5
 WHERE tenant_id = $1 AND operation = $2 AND idempotency_key = $3
   AND owner_id = $4
-  AND state = 'IN_PROGRESS'
+  AND state IN ('IN_PROGRESS', 'COMPLETED')
 `
 
 type ReleaseIdempotencyKeyLeaseParams struct {
