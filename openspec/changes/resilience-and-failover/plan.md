@@ -15,7 +15,7 @@ implemented_by:
     name: "DeepSeek V4.1 Flash"
     version: "1214"
     reasoning_effort: "high"
-last_implementation_at: "2026-12-26T04:07:57Z"
+last_implementation_at: "2026-12-26T09:23:08Z"
 ---
 
 # Resiliencia y failover seguro
@@ -34,6 +34,7 @@ Mantener el servicio estable y evitar cobros duplicados cuando un proveedor fall
 - Circuit breaker por proveedor con estados cerrado, abierto y semiabierto, y bulkhead por proveedor con semaforo acotado; se descarta encolar trabajo sin limite.
 - El failover recorre los proveedores del ranking de ruteo solo tras `NO_EFFECT` confirmado y registra un intento por proveedor probado; se descarta failover tras timeout o respuesta perdida.
 - La recuperacion de UNKNOWN consulta `GetStatus` en el mismo proveedor con la misma clave desde el worker; se descarta reenviar la operacion original.
+- Un `NOT_FOUND` confirmado por el proveedor cierra el intento y el pago como `FAILED` (coherente con `payment-reconciliation` y con el estado terminal de `payment-domain-core`); reintentar exige un pago nuevo y nunca reabre un pago fallido.
 - Out of scope: service mesh, presupuestos de reintento entre procesos, rate limiting por proveedor y experimentos de caos automatizados (llegan en `chaos-engineering`).
 
 ## Phases

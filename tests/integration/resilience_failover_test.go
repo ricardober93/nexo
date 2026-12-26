@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"strconv"
 	"testing"
+	"time"
 )
 
 func TestResilienceSafeFailoverRecordsAttemptsAndReason(t *testing.T) {
@@ -275,5 +276,149 @@ func TestResilienceBulkheadLimitsConcurrency(t *testing.T) {
 	rejected, err := strconv.Atoi(match[1])
 	if err != nil || rejected < 1 {
 		t.Fatalf("rejected calls for alpha-pay = %q, want >= 1", match[1])
+	}
+}
+
+func TestResilienceExhaustedCandidatesFailWithAttemptDetails(t *testing.T) {
+	tenantID := uniqueTenantID(t)
+	sim := startProviderSimulator(t)
+	rawConfig := routingProvidersJSON(t,
+		routingProvider("alpha-pay", sim.baseURL, 0, 0),
+		routingProvider("beta-pay", sim.baseURL, 0, 0),
+	)
+	api := startAPI(t, tenantID,
+		"NEXO_PROVIDERS="+rawConfig,
+		"NEXO_DEFAULT_PROVIDER_ID=alpha-pay",
+		"NEXO_PROVIDER_RETRY_MAX_ATTEMPTS=1",
+		"NEXO_ROUTING_BREAKER_FAILURES=100",
+	)
+	merchantID := seedTenant(t, tenantID)
+	for _, provider := range []string{"alpha-pay", "beta-pay"} {
+		provider := provider
+		sim.setFault(t, provider, map[string]any{
+			"operation": "AUTHORIZE",
+			"mode":      "UNAVAILABLE",
+			"remaining": 10,
+		})
+		t.Cleanup(func() { sim.clearFault(t, provider, "AUTHORIZE") })
+	}
+
+	payment := createPayment(t, api, merchantID, 50000, "EUR", "order-resilience-exhausted")
+	resp := api.doIdempotent(http.MethodPost, "/v1/payments/"+payment.ID+"/authorize", nil, newKey("exhausted-auth"))
+	if resp.Status != http.StatusOK {
+		t.Fatalf("authorize status = %d, body=%s", resp.Status, resp.Body)
+	}
+	if got := decodePayment(t, resp); got.Status != "FAILED" {
+		t.Fatalf("payment = %+v, want FAILED", got)
+	}
+	attempts := listAttempts(t, api, payment.ID)
+	if len(attempts) != 2 {
+		t.Fatalf("attempts = %+v, want 2", attempts)
+	}
+	for i, provider := range []string{"alpha-pay", "beta-pay"} {
+		if attempts[i].ProviderID != provider || attempts[i].Status != "FAILED" || attempts[i].FailureClass != "UNAVAILABLE" {
+			t.Fatalf("attempt %d = %+v, want %s FAILED UNAVAILABLE", i, attempts[i], provider)
+		}
+	}
+	if got := scalarInt(t, `SELECT count(*) FROM simulator.simulator_operations WHERE payment_id = $1`, payment.ID); got != 0 {
+		t.Fatalf("external operations = %d, want 0", got)
+	}
+	if got := scalarInt(t, `SELECT count(*) FROM platform_outbox WHERE tenant_id = $1 AND aggregate_id = $2 AND event_type = 'payment.failed.v1'`, tenantID, payment.ID); got != 1 {
+		t.Fatalf("failed events = %d, want 1", got)
+	}
+}
+
+func TestResilienceDefinitiveDeclineDoesNotFailover(t *testing.T) {
+	tenantID := uniqueTenantID(t)
+	sim := startProviderSimulator(t)
+	rawConfig := routingProvidersJSON(t,
+		routingProvider("alpha-pay", sim.baseURL, 0, 0),
+		routingProvider("beta-pay", sim.baseURL, 0, 0),
+	)
+	api := startAPI(t, tenantID,
+		"NEXO_PROVIDERS="+rawConfig,
+		"NEXO_DEFAULT_PROVIDER_ID=alpha-pay",
+		"NEXO_PROVIDER_RETRY_MAX_ATTEMPTS=3",
+		"NEXO_ROUTING_BREAKER_FAILURES=100",
+	)
+	merchantID := seedTenant(t, tenantID)
+	sim.setFault(t, "alpha-pay", map[string]any{
+		"operation": "AUTHORIZE",
+		"mode":      "DECLINE",
+		"remaining": 1,
+	})
+	t.Cleanup(func() { sim.clearFault(t, "alpha-pay", "AUTHORIZE") })
+
+	payment := createPayment(t, api, merchantID, 50000, "EUR", "order-resilience-declined")
+	resp := api.doIdempotent(http.MethodPost, "/v1/payments/"+payment.ID+"/authorize", nil, newKey("declined-auth"))
+	if resp.Status != http.StatusOK {
+		t.Fatalf("authorize status = %d, body=%s", resp.Status, resp.Body)
+	}
+	if got := decodePayment(t, resp); got.Status != "FAILED" {
+		t.Fatalf("payment = %+v, want FAILED", got)
+	}
+	attempts := listAttempts(t, api, payment.ID)
+	if len(attempts) != 1 || attempts[0].ProviderID != "alpha-pay" || attempts[0].Status != "FAILED" || attempts[0].FailureClass != "DECLINED" {
+		t.Fatalf("attempts = %+v, want single alpha FAILED DECLINED", attempts)
+	}
+	if got := scalarInt(t, `SELECT count(*) FROM payments_attempts WHERE tenant_id = $1 AND payment_id = $2 AND provider_id = 'beta-pay'`, tenantID, payment.ID); got != 0 {
+		t.Fatalf("beta attempts = %d, want 0", got)
+	}
+	if got := scalarInt(t, `SELECT count(*) FROM simulator.simulator_operations WHERE provider_id = 'beta-pay' AND payment_id = $1`, payment.ID); got != 0 {
+		t.Fatalf("beta external operations = %d, want 0", got)
+	}
+}
+
+func TestResilienceClientCancellationLeavesRecoverableOperation(t *testing.T) {
+	tenantID := uniqueTenantID(t)
+	sim := startProviderSimulator(t)
+	rawConfig := routingProvidersJSON(t, routingProvider("alpha-pay", sim.baseURL, 0, 0))
+	api := startAPI(t, tenantID,
+		"NEXO_PROVIDERS="+rawConfig,
+		"NEXO_DEFAULT_PROVIDER_ID=alpha-pay",
+		"NEXO_IDEMPOTENCY_LEASE_MS=100",
+		"NEXO_PROVIDER_RETRY_MAX_ATTEMPTS=1",
+		"NEXO_ROUTING_BREAKER_FAILURES=100",
+	)
+	merchantID := seedTenant(t, tenantID)
+	sim.setFault(t, "alpha-pay", map[string]any{
+		"operation":  "AUTHORIZE",
+		"mode":       "LATENCY",
+		"remaining":  1,
+		"latency_ms": 500,
+	})
+	t.Cleanup(func() { sim.clearFault(t, "alpha-pay", "AUTHORIZE") })
+
+	payment := createPayment(t, api, merchantID, 50000, "EUR", "order-resilience-cancel")
+	key := newKey("cancel-auth")
+	req, err := http.NewRequest(http.MethodPost, api.baseURL+"/v1/payments/"+payment.ID+"/authorize", nil)
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+api.token)
+	req.Header.Set("Idempotency-Key", key)
+	client := &http.Client{Timeout: 80 * time.Millisecond}
+	if resp, err := client.Do(req); err == nil {
+		_ = resp.Body.Close()
+		t.Fatalf("authorize unexpectedly completed with status %d", resp.StatusCode)
+	}
+
+	// The API must not leave the payment blocked: the worker recovers the
+	// idempotency lease and resolves it with the same provider key.
+	startWorker(t,
+		"NEXO_PROVIDERS="+rawConfig,
+		"NEXO_DEFAULT_PROVIDER_ID=alpha-pay",
+		"NEXO_RECOVERY_INTERVAL_MS=50",
+		"NEXO_RECOVERY_BATCH_SIZE=10",
+		"NEXO_RECOVERY_LEASE_MS=5000",
+		"NEXO_RECOVERY_RETRY_DELAY_MS=100",
+	)
+	waitFor(t, 10*time.Second, "canceled authorization recovered to AUTHORIZED", func() bool {
+		status := scalarString(t, `SELECT status FROM payments_payment_intents WHERE tenant_id = $1 AND id = $2`, tenantID, payment.ID)
+		responseStatus := scalarInt(t, `SELECT response_status FROM payments_idempotency_keys WHERE tenant_id = $1 AND operation = 'payment.authorize' AND idempotency_key = $2`, tenantID, key)
+		return status == "AUTHORIZED" && responseStatus == http.StatusOK
+	})
+	if got := scalarInt(t, `SELECT count(*) FROM simulator.simulator_operations WHERE provider_id = 'alpha-pay' AND operation = 'AUTHORIZE' AND payment_id = $1 AND status = 'SUCCEEDED'`, payment.ID); got != 1 {
+		t.Fatalf("external authorizations = %d, want 1", got)
 	}
 }

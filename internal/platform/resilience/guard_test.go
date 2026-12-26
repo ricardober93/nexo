@@ -118,8 +118,8 @@ func TestBulkheadLimitsConcurrencyAndRespectsDeadline(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Millisecond)
 	defer cancel()
-	if _, err := guard.Execute(ctx, "alpha-pay", fn); providerErrorClass(err) != providers.ErrorClassUnknownOutcome {
-		t.Fatalf("deadline while waiting bulkhead error = %v, want UNKNOWN_OUTCOME", err)
+	if _, err := guard.Execute(ctx, "alpha-pay", fn); providerErrorClass(err) != providers.ErrorClassNoEffect || providerErrorCode(err) != "DEADLINE_BEFORE_SEND" {
+		t.Fatalf("deadline while waiting bulkhead error = %v, want NO_EFFECT/DEADLINE_BEFORE_SEND", err)
 	}
 	if atomic.LoadInt32(&rejectedCalls) != 0 {
 		t.Fatalf("rejected calls executed fn %d times, want 0", rejectedCalls)
@@ -294,5 +294,95 @@ func TestGatewayRetriesThroughGuard(t *testing.T) {
 	result, err := gateway.Authorize(context.Background(), providers.AuthorizeRequest{ProviderID: "alpha-pay"})
 	if err != nil || result.Status != providers.StatusSucceeded || inner.calls != 2 {
 		t.Fatalf("gateway authorize = %+v, %v, calls=%d", result, err, inner.calls)
+	}
+}
+
+func TestRetryCancellationDuringBackoffDoesNotLookLikeNoEffect(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	guard := NewGuard(Config{
+		Retry:  RetryConfig{MaxAttempts: 3, BaseDelay: time.Second},
+		Jitter: func() float64 { return 1 },
+		Sleep: func(context.Context, time.Duration) error {
+			cancel()
+			return ctx.Err()
+		},
+	})
+	var calls int
+	_, err := guard.Execute(ctx, "alpha-pay", func(context.Context) (providers.OperationResult, error) {
+		calls++
+		return providers.OperationResult{}, noEffectErr("UNAVAILABLE")
+	})
+	if providerErrorClass(err) != providers.ErrorClassUnknownOutcome {
+		t.Fatalf("canceled retry error class = %v, want UNKNOWN_OUTCOME (err=%v)", providerErrorClass(err), err)
+	}
+	if calls != 1 {
+		t.Fatalf("calls after cancellation = %d, want 1", calls)
+	}
+}
+
+func TestHalfOpenProbeIsReleasedWhenBulkheadRejects(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	guard := NewGuard(Config{
+		Breaker:  BreakerConfig{FailureThreshold: 1, OpenFor: 10 * time.Second, HalfOpenMaxCalls: 1},
+		Bulkhead: BulkheadConfig{MaxConcurrent: 1, MaxWait: 0},
+		Retry:    RetryConfig{MaxAttempts: 1},
+		Clock:    func() time.Time { return now },
+	})
+	_, err := guard.Execute(context.Background(), "alpha-pay", func(context.Context) (providers.OperationResult, error) {
+		return providers.OperationResult{}, noEffectErr("UNAVAILABLE")
+	})
+	if providerErrorCode(err) != "UNAVAILABLE" {
+		t.Fatalf("failure error = %v, want UNAVAILABLE", err)
+	}
+	if health := guard.Snapshot("alpha-pay"); health.State != StateOpen {
+		t.Fatalf("health after failure = %+v, want OPEN", health)
+	}
+	now = now.Add(11 * time.Second)
+	guard.mu.Lock()
+	guard.stateLocked("alpha-pay").sem <- struct{}{}
+	guard.mu.Unlock()
+	if _, err := guard.Execute(context.Background(), "alpha-pay", func(context.Context) (providers.OperationResult, error) {
+		return providers.OperationResult{Status: providers.StatusSucceeded, ProviderReference: "ref"}, nil
+	}); providerErrorCode(err) != "BULKHEAD_FULL" {
+		t.Fatalf("half-open probe under saturated bulkhead error = %v, want BULKHEAD_FULL", err)
+	}
+	guard.mu.Lock()
+	<-guard.stateLocked("alpha-pay").sem
+	guard.mu.Unlock()
+	var calls int
+	result, err := guard.Execute(context.Background(), "alpha-pay", func(context.Context) (providers.OperationResult, error) {
+		calls++
+		return providers.OperationResult{Status: providers.StatusSucceeded, ProviderReference: "ref"}, nil
+	})
+	if err != nil || result.Status != providers.StatusSucceeded || calls != 1 {
+		t.Fatalf("probe after releasing bulkhead = %+v, %v, calls=%d", result, err, calls)
+	}
+	if health := guard.Snapshot("alpha-pay"); health.State != StateClosed {
+		t.Fatalf("health after successful probe = %+v, want CLOSED", health)
+	}
+}
+
+func TestProviderPanicReleasesBulkheadSlot(t *testing.T) {
+	guard := NewGuard(Config{
+		Bulkhead: BulkheadConfig{MaxConcurrent: 1, MaxWait: 0},
+		Retry:    RetryConfig{MaxAttempts: 1},
+	})
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Fatal("expected panic to propagate")
+			}
+		}()
+		_, _ = guard.Execute(context.Background(), "alpha-pay", func(context.Context) (providers.OperationResult, error) {
+			panic("boom")
+		})
+	}()
+	if health := guard.Snapshot("alpha-pay"); health.InFlight != 0 {
+		t.Fatalf("in-flight after panic = %d, want 0", health.InFlight)
+	}
+	if _, err := guard.Execute(context.Background(), "alpha-pay", func(context.Context) (providers.OperationResult, error) {
+		return providers.OperationResult{Status: providers.StatusSucceeded, ProviderReference: "ref"}, nil
+	}); err != nil {
+		t.Fatalf("call after panic error = %v", err)
 	}
 }

@@ -371,7 +371,8 @@ func buildGateway(cfg config.Config, guard *resilience.Guard) (providers.Gateway
 	if providerID == "" {
 		providerID = "stub"
 	}
-	return gateway, providerID, nil, nil
+	guard.Register(providerID)
+	return resilience.NewGateway(gateway, guard), providerID, nil, nil
 }
 
 func buildStubGateway(cfg config.Config) (*stub.Gateway, error) {

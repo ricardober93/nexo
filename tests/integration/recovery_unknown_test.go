@@ -135,7 +135,15 @@ func TestResolveUnknownProviderNotFoundFailsPaymentAndAllowsRetry(t *testing.T) 
 		t.Fatalf("external authorizations after NotFound resolution = %d, want 0", got)
 	}
 
-	// A new payment can be authorized safely after the failed one.
+	// The failed payment stays terminal and cannot be re-authorized; a new
+	// payment can be authorized safely without duplicating the failed attempt.
+	reauthorize := api.doIdempotent(http.MethodPost, "/v1/payments/"+payment.ID+"/authorize", nil, newKey("unknown-reauthorize"))
+	if reauthorize.Status != http.StatusConflict {
+		t.Fatalf("re-authorize failed payment status = %d, want 409 body=%s", reauthorize.Status, reauthorize.Body)
+	}
+	if got := scalarInt(t, `SELECT count(*) FROM simulator.simulator_operations WHERE provider_id = 'alpha-pay' AND operation = 'AUTHORIZE' AND payment_id = $1`, payment.ID); got != 0 {
+		t.Fatalf("external authorizations after re-authorize = %d, want 0", got)
+	}
 	next := createPayment(t, api, merchantID, 70000, "EUR", "order-unknown-retry")
 	authorizePayment(t, api, next.ID)
 }

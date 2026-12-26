@@ -492,7 +492,33 @@ func buildGateway(cfg config.Config) (providers.Gateway, error) {
 		}
 		return resilience.NewGateway(providers.NewMultiGateway(registry, providerID), guard), nil
 	}
-	return buildStubGateway(cfg)
+	stubGateway, err := buildStubGateway(cfg)
+	if err != nil {
+		return nil, err
+	}
+	providerID := cfg.DefaultProviderID
+	if providerID == "" {
+		providerID = "stub"
+	}
+	guard := resilience.NewGuard(resilience.Config{
+		Breaker: resilience.BreakerConfig{
+			FailureThreshold: cfg.RoutingBreakerFailures,
+			OpenFor:          cfg.RoutingBreakerOpen,
+			HalfOpenMaxCalls: cfg.ProviderBreakerHalfOpenCalls,
+		},
+		Bulkhead: resilience.BulkheadConfig{
+			MaxConcurrent: cfg.ProviderBulkheadMaxConcurrent,
+			MaxWait:       cfg.ProviderBulkheadMaxWait,
+		},
+		Retry: resilience.RetryConfig{
+			MaxAttempts: cfg.ProviderRetryMaxAttempts,
+			BaseDelay:   cfg.ProviderRetryBaseDelay,
+			MaxDelay:    cfg.ProviderRetryMaxDelay,
+		},
+		ObservationWindow: cfg.RoutingHealthWindow,
+	})
+	guard.Register(providerID)
+	return resilience.NewGateway(stubGateway, guard), nil
 }
 
 func buildFeeSchedule(cfg config.Config) (ledgerapplication.FeeSchedule, error) {

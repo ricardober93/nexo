@@ -166,7 +166,7 @@ func (g *Guard) Execute(
 	)
 	for attempt := 1; attempt <= attempts; attempt++ {
 		if err := ctx.Err(); err != nil {
-			return lastResult, contextError(err)
+			return lastResult, preSendError(err)
 		}
 		release, err := g.beforeCall(ctx, providerID)
 		if err != nil {
@@ -178,13 +178,19 @@ func (g *Guard) Execute(
 			callCtx, cancel = context.WithTimeout(ctx, g.cfg.AttemptTimeout)
 		}
 		started := g.cfg.Clock()
-		result, callErr := fn(callCtx)
+		result, panicked, panicVal, callErr := invokeProvider(callCtx, fn)
 		latency := g.cfg.Clock().Sub(started)
 		if cancel != nil {
 			cancel()
 		}
+		if panicked {
+			callErr = &providers.Error{Class: providers.ErrorClassUnknownOutcome, Code: "PANIC", Message: "provider call panicked"}
+		}
 		callErr = normalizeError(callErr)
 		g.afterCall(providerID, latency, result, callErr, release)
+		if panicked {
+			panic(panicVal)
+		}
 		lastResult, lastErr = result, callErr
 		if callErr == nil {
 			return result, nil
@@ -198,7 +204,9 @@ func (g *Guard) Execute(
 		delay := g.backoff(attempt)
 		if delay > 0 {
 			if err := g.cfg.Sleep(ctx, delay); err != nil {
-				return lastResult, lastErr
+				// Deadline expiry before the next send is still NO_EFFECT;
+				// client cancellation must stop without looking retryable.
+				return lastResult, preSendError(err)
 			}
 		}
 	}
@@ -222,6 +230,7 @@ func (g *Guard) beforeCall(ctx context.Context, providerID string) (func(), erro
 			return nil, &providers.Error{Class: providers.ErrorClassNoEffect, Code: "CIRCUIT_OPEN", Message: fmt.Sprintf("circuit breaker is open for %s", providerID)}
 		}
 	}
+	probe := false
 	if state.breaker.state == StateHalfOpen {
 		if state.breaker.halfOpenCalls >= g.cfg.Breaker.HalfOpenMaxCalls {
 			state.rejected++
@@ -229,6 +238,7 @@ func (g *Guard) beforeCall(ctx context.Context, providerID string) (func(), erro
 			return nil, &providers.Error{Class: providers.ErrorClassNoEffect, Code: "CIRCUIT_OPEN", Message: fmt.Sprintf("circuit breaker half-open probe limit reached for %s", providerID)}
 		}
 		state.breaker.halfOpenCalls++
+		probe = true
 	}
 	sem := state.sem
 	g.mu.Unlock()
@@ -236,7 +246,13 @@ func (g *Guard) beforeCall(ctx context.Context, providerID string) (func(), erro
 	if sem != nil {
 		if err := acquireSemaphore(ctx, sem, g.cfg.Bulkhead.MaxWait); err != nil {
 			g.mu.Lock()
-			g.stateLocked(providerID).rejected++
+			current := g.stateLocked(providerID)
+			current.rejected++
+			// A rejected probe never reaches afterCall; release its slot so
+			// the half-open breaker cannot wedge forever.
+			if probe && current.breaker.state == StateHalfOpen && current.breaker.halfOpenCalls > 0 {
+				current.breaker.halfOpenCalls--
+			}
 			g.mu.Unlock()
 			return nil, err
 		}
@@ -261,14 +277,14 @@ func (g *Guard) beforeCall(ctx context.Context, providerID string) (func(), erro
 
 func acquireSemaphore(ctx context.Context, sem chan struct{}, maxWait time.Duration) error {
 	if err := ctx.Err(); err != nil {
-		return contextError(err)
+		return preSendError(err)
 	}
 	if maxWait <= 0 {
 		select {
 		case sem <- struct{}{}:
 			return nil
 		case <-ctx.Done():
-			return contextError(ctx.Err())
+			return preSendError(ctx.Err())
 		default:
 			return &providers.Error{Class: providers.ErrorClassNoEffect, Code: "BULKHEAD_FULL", Message: "provider concurrency limit reached"}
 		}
@@ -279,10 +295,21 @@ func acquireSemaphore(ctx context.Context, sem chan struct{}, maxWait time.Durat
 	case sem <- struct{}{}:
 		return nil
 	case <-ctx.Done():
-		return contextError(ctx.Err())
+		return preSendError(ctx.Err())
 	case <-timer.C:
 		return &providers.Error{Class: providers.ErrorClassNoEffect, Code: "BULKHEAD_FULL", Message: "provider concurrency limit reached"}
 	}
+}
+
+func invokeProvider(ctx context.Context, fn func(context.Context) (providers.OperationResult, error)) (result providers.OperationResult, panicked bool, panicVal any, err error) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			panicked = true
+			panicVal = recovered
+		}
+	}()
+	result, err = fn(ctx)
+	return result, false, nil, err
 }
 
 func (g *Guard) afterCall(providerID string, latency time.Duration, result providers.OperationResult, err error, release func()) {
@@ -482,6 +509,16 @@ func contextError(err error) error {
 		return &providers.Error{Class: providers.ErrorClassUnknownOutcome, Code: "TIMEOUT", Message: err.Error()}
 	}
 	return &providers.Error{Class: providers.ErrorClassUnknownOutcome, Code: "CONTEXT_DONE", Message: err.Error()}
+}
+
+// preSendError classifies failures that happen before any provider request is
+// sent. A deadline before send is NO_EFFECT and can fail over safely; client
+// cancellation stays a non-retryable uncertain outcome so callers stop.
+func preSendError(err error) error {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return &providers.Error{Class: providers.ErrorClassNoEffect, Code: "DEADLINE_BEFORE_SEND", Message: err.Error()}
+	}
+	return contextError(err)
 }
 
 func errorClass(err error) providers.ErrorClass {

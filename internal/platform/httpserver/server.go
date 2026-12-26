@@ -26,13 +26,16 @@ func (s *Server) Run(ctx context.Context) error {
 	if s == nil || s.HTTP == nil {
 		return errors.New("httpserver: HTTP server is required")
 	}
+	if s.Listener == nil {
+		ln, err := net.Listen("tcp", s.HTTP.Addr)
+		if err != nil {
+			return fmt.Errorf("listen: %w", err)
+		}
+		s.Listener = ln
+	}
 	serveErr := make(chan error, 1)
 	go func() {
-		if s.Listener != nil {
-			serveErr <- s.HTTP.Serve(s.Listener)
-			return
-		}
-		serveErr <- s.HTTP.ListenAndServe()
+		serveErr <- s.HTTP.Serve(s.Listener)
 	}()
 	if s.Logger != nil {
 		s.Logger.Info("http_server_started", "addr", s.address())

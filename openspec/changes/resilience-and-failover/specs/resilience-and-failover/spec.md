@@ -65,7 +65,7 @@ El sistema SHALL resolver un intento UNKNOWN consultando el estado en el mismo p
 - GIVEN un proveedor que proceso la autorizacion y perdio la respuesta, WHEN el worker de recuperacion consulta su estado, THEN el intento pasa a SUCCEEDED, el pago a AUTHORIZED y no se envia una nueva autorizacion.
 
 #### Scenario: Proveedor confirma que no proceso
-- GIVEN un proveedor que confirma que no proceso la operacion, WHEN se recupera el intento, THEN el intento pasa a FAILED y el pago puede reintentarse o hacer failover de forma segura.
+- GIVEN un proveedor que confirma que no proceso la operacion, WHEN se recupera el intento, THEN el intento y el pago pasan a FAILED sin llamar de nuevo al proveedor, el pago fallido no se reautoriza y un pago nuevo puede reintentarse de forma segura.
 
 ### Requirement: Recursos acotados y apagado ordenado
 El sistema SHALL acotar el numero de goroutines y trabajos en segundo plano y SHALL realizar un apagado ordenado que deje de aceptar solicitudes y termine o deje recuperables las operaciones en curso.
