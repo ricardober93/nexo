@@ -43,6 +43,11 @@ import (
 	reconciliationpostgres "github.com/ricardober93/nexo/internal/reconciliation/adapters/postgres"
 	reconciliationstatement "github.com/ricardober93/nexo/internal/reconciliation/adapters/statement"
 	reconciliationapplication "github.com/ricardober93/nexo/internal/reconciliation/application"
+	webhookcrypto "github.com/ricardober93/nexo/internal/webhooks/adapters/crypto"
+	webhookhttp "github.com/ricardober93/nexo/internal/webhooks/adapters/http"
+	webhookclient "github.com/ricardober93/nexo/internal/webhooks/adapters/httpclient"
+	webhookpostgres "github.com/ricardober93/nexo/internal/webhooks/adapters/postgres"
+	webhookapplication "github.com/ricardober93/nexo/internal/webhooks/application"
 	"github.com/ricardober93/nexo/migrations"
 )
 
@@ -164,10 +169,32 @@ func run() error {
 		return err
 	}
 	reconciliationHandler := reconciliationhttp.NewHandler(reconciliationService, logger, authorizer)
+	webhookCipher, err := webhookcrypto.NewAESGCM(cfg.WebhookKey())
+	if err != nil {
+		return err
+	}
+	webhookService, err := webhookapplication.NewWebhookService(webhookapplication.Dependencies{
+		Endpoints:    webhookpostgres.NewRepository(pool),
+		Deliveries:   webhookpostgres.NewRepository(pool),
+		Cipher:       webhookCipher,
+		Resolver:     webhookclient.NetResolver{},
+		Dispatcher:   webhookclient.New(),
+		UnitOfWork:   postgres.NewUnitOfWork(pool),
+		Clock:        clock.System{},
+		IDs:          idgen.UUIDv7{},
+		AllowPrivate: cfg.WebhookAllowPrivate,
+		MaxAttempts:  cfg.WebhookMaxAttempts,
+		BaseBackoff:  cfg.WebhookBaseBackoff,
+		MaxBackoff:   cfg.WebhookMaxBackoff,
+	})
+	if err != nil {
+		return err
+	}
+	webhookHandler := webhookhttp.NewHandler(webhookService, logger, authorizer)
 
 	server := &http.Server{
 		Addr:              cfg.HTTPAddr,
-		Handler:           buildRouter(cfg, logger, pool, service, ledgerHandler, reconciliationHandler, authenticator, apiKeyService, authorizer, devIssuer, limiter),
+		Handler:           buildRouter(cfg, logger, pool, service, ledgerHandler, reconciliationHandler, webhookHandler, authenticator, apiKeyService, authorizer, devIssuer, limiter),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      30 * time.Second,
@@ -207,6 +234,7 @@ func buildRouter(
 	service *application.PaymentService,
 	ledgerHandler *ledgerhttp.Handler,
 	reconciliationHandler *reconciliationhttp.Handler,
+	webhookHandler *webhookhttp.Handler,
 	authenticator *identityhttp.Authenticator,
 	apiKeyService *identityapplication.APIKeyService,
 	authorizer identityapplication.Authorizer,
@@ -246,6 +274,7 @@ func buildRouter(
 		paymenthttp.NewHandler(service, logger, authorizer).Register(r)
 		ledgerHandler.Register(r)
 		reconciliationHandler.Register(r)
+		webhookHandler.Register(r)
 		identityhttp.NewAPIKeyHandler(apiKeyService, authorizer, logger).Register(r)
 	})
 	return r

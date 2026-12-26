@@ -2,6 +2,7 @@
 package config
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -9,6 +10,19 @@ import (
 	"strings"
 	"time"
 )
+
+// WebhookKey derives the 32-byte AES-GCM key for webhook secrets.
+func (c Config) WebhookKey() []byte {
+	if len(c.WebhookEncryptionKey) == 32 {
+		return []byte(c.WebhookEncryptionKey)
+	}
+	if c.WebhookEncryptionKey == "" {
+		sum := sha256.Sum256([]byte("nexo-dev-webhook-key"))
+		return sum[:]
+	}
+	sum := sha256.Sum256([]byte(c.WebhookEncryptionKey))
+	return sum[:]
+}
 
 // CaptureFeeOverride configures a capture fee rule for a tenant and/or
 // provider. Empty values act as wildcards.
@@ -50,6 +64,13 @@ type Config struct {
 	OutboxRelayBatchSize    int
 	OutboxRelayBaseBackoff  time.Duration
 	OutboxRelayMaxBackoff   time.Duration
+	WebhookEncryptionKey    string
+	WebhookAllowPrivate     bool
+	WebhookDispatchInterval time.Duration
+	WebhookDispatchBatch    int
+	WebhookMaxAttempts      int
+	WebhookBaseBackoff      time.Duration
+	WebhookMaxBackoff       time.Duration
 	RateLimitTenantRequests int
 	RateLimitAPIKeyRequests int
 	RateLimitWindow         time.Duration
@@ -93,6 +114,11 @@ func FromEnv() (Config, error) {
 		OutboxRelayBatchSize:    50,
 		OutboxRelayBaseBackoff:  1 * time.Second,
 		OutboxRelayMaxBackoff:   5 * time.Minute,
+		WebhookDispatchInterval: 500 * time.Millisecond,
+		WebhookDispatchBatch:    20,
+		WebhookMaxAttempts:      5,
+		WebhookBaseBackoff:      200 * time.Millisecond,
+		WebhookMaxBackoff:       time.Minute,
 		RateLimitTenantRequests: 600,
 		RateLimitAPIKeyRequests: 0,
 		RateLimitWindow:         60 * time.Second,
@@ -111,6 +137,12 @@ func FromEnv() (Config, error) {
 		return Config{}, fmt.Errorf("NEXO_STUB_CRASH_AFTER_AUTHORIZE: %w", err)
 	}
 	cfg.StubCrashAfterAuthorize = crash
+	cfg.WebhookEncryptionKey = os.Getenv("NEXO_WEBHOOK_ENCRYPTION_KEY")
+	allowPrivate, err := strconv.ParseBool(getenv("NEXO_WEBHOOK_ALLOW_PRIVATE", "false"))
+	if err != nil {
+		return Config{}, fmt.Errorf("NEXO_WEBHOOK_ALLOW_PRIVATE: %w", err)
+	}
+	cfg.WebhookAllowPrivate = allowPrivate
 
 	devMode := cfg.AuthJWKSURL == ""
 	if raw, ok := os.LookupEnv("NEXO_AUTH_DEV_MODE"); ok && raw != "" {
@@ -208,6 +240,21 @@ func FromEnv() (Config, error) {
 		return Config{}, err
 	}
 	if cfg.OutboxRelayMaxBackoff, err = durationMillisEnv("NEXO_OUTBOX_RELAY_MAX_BACKOFF_MS", cfg.OutboxRelayMaxBackoff, false); err != nil {
+		return Config{}, err
+	}
+	if cfg.WebhookDispatchInterval, err = durationMillisEnv("NEXO_WEBHOOK_DISPATCH_INTERVAL_MS", cfg.WebhookDispatchInterval, false); err != nil {
+		return Config{}, err
+	}
+	if cfg.WebhookBaseBackoff, err = durationMillisEnv("NEXO_WEBHOOK_BASE_BACKOFF_MS", cfg.WebhookBaseBackoff, false); err != nil {
+		return Config{}, err
+	}
+	if cfg.WebhookMaxBackoff, err = durationMillisEnv("NEXO_WEBHOOK_MAX_BACKOFF_MS", cfg.WebhookMaxBackoff, false); err != nil {
+		return Config{}, err
+	}
+	if cfg.WebhookDispatchBatch, err = intEnv("NEXO_WEBHOOK_DISPATCH_BATCH", cfg.WebhookDispatchBatch); err != nil {
+		return Config{}, err
+	}
+	if cfg.WebhookMaxAttempts, err = intEnv("NEXO_WEBHOOK_MAX_ATTEMPTS", cfg.WebhookMaxAttempts); err != nil {
 		return Config{}, err
 	}
 	if cfg.RateLimitWindow, err = durationMillisEnv("NEXO_RATE_LIMIT_WINDOW_MS", cfg.RateLimitWindow, false); err != nil {

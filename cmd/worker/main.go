@@ -31,6 +31,10 @@ import (
 	reconciliationpostgres "github.com/ricardober93/nexo/internal/reconciliation/adapters/postgres"
 	reconciliationstatement "github.com/ricardober93/nexo/internal/reconciliation/adapters/statement"
 	reconciliationapplication "github.com/ricardober93/nexo/internal/reconciliation/application"
+	webhookcrypto "github.com/ricardober93/nexo/internal/webhooks/adapters/crypto"
+	webhookclient "github.com/ricardober93/nexo/internal/webhooks/adapters/httpclient"
+	webhookpostgres "github.com/ricardober93/nexo/internal/webhooks/adapters/postgres"
+	webhookapplication "github.com/ricardober93/nexo/internal/webhooks/application"
 	"github.com/ricardober93/nexo/migrations"
 )
 
@@ -210,6 +214,28 @@ func run() error {
 		}
 	}
 
+	webhookCipher, err := webhookcrypto.NewAESGCM(cfg.WebhookKey())
+	if err != nil {
+		return err
+	}
+	webhookService, err := webhookapplication.NewWebhookService(webhookapplication.Dependencies{
+		Endpoints:    webhookpostgres.NewRepository(pool),
+		Deliveries:   webhookpostgres.NewRepository(pool),
+		Cipher:       webhookCipher,
+		Resolver:     webhookclient.NetResolver{},
+		Dispatcher:   webhookclient.New(),
+		UnitOfWork:   postgres.NewUnitOfWork(pool),
+		Clock:        clock.System{},
+		IDs:          idgen.UUIDv7{},
+		AllowPrivate: cfg.WebhookAllowPrivate,
+		MaxAttempts:  cfg.WebhookMaxAttempts,
+		BaseBackoff:  cfg.WebhookBaseBackoff,
+		MaxBackoff:   cfg.WebhookMaxBackoff,
+	})
+	if err != nil {
+		return err
+	}
+
 	logger.Info("worker_started",
 		"recovery_interval_ms", cfg.RecoveryInterval.Milliseconds(),
 		"recovery_batch_size", cfg.RecoveryBatchSize,
@@ -250,6 +276,25 @@ func run() error {
 	} else {
 		close(relayDone)
 	}
+	webhookDone := make(chan struct{})
+	go func() {
+		defer close(webhookDone)
+		ticker := time.NewTicker(cfg.WebhookDispatchInterval)
+		defer ticker.Stop()
+		for {
+			report, dispatchErr := webhookService.DispatchPending(runCtx, cfg.WebhookDispatchBatch)
+			if dispatchErr != nil && runCtx.Err() == nil {
+				logger.Error("webhook_dispatch_failed", "error", dispatchErr)
+			} else if report.Scanned > 0 {
+				logger.Info("webhook_dispatch_run", "scanned", report.Scanned, "delivered", report.Delivered, "retried", report.Retried, "dead", report.Dead)
+			}
+			select {
+			case <-runCtx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
 	consumersDone := make(chan struct{})
 	if len(kafkaRunners) > 0 {
 		go func() {
@@ -291,6 +336,12 @@ func run() error {
 	case <-shutdownCtx.Done():
 		cancelRun()
 		<-consumersDone
+	}
+	select {
+	case <-webhookDone:
+	case <-shutdownCtx.Done():
+		cancelRun()
+		<-webhookDone
 	}
 	if kafkaBroker != nil {
 		_ = kafkaBroker.Close()
