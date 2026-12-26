@@ -90,7 +90,7 @@ func (s *WebhookService) RegisterEndpoint(ctx context.Context, cmd RegisterEndpo
 		return domain.Endpoint{}, "", fmt.Errorf("%w: tenant, merchant and event types are required", domain.ErrInvalidArgument)
 	}
 	if _, err := domain.ValidateDestination(ctx, cmd.URL, s.resolver, s.allowPrivate); err != nil {
-		return domain.Endpoint{}, "", fmt.Errorf("%w: %v", ErrDestination, err)
+		return domain.Endpoint{}, "", fmt.Errorf("%w: %w", ErrDestination, err)
 	}
 	secretRaw := make([]byte, 32)
 	if _, err := rand.Read(secretRaw); err != nil {

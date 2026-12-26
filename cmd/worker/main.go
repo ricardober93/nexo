@@ -316,6 +316,7 @@ func run() error {
 	}
 
 	<-ctx.Done()
+	cancelRun()
 	logger.Info("worker_stopping", "timeout_ms", cfg.ShutdownTimeout.Milliseconds())
 	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
 	defer cancelShutdown()

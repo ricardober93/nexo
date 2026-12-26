@@ -170,3 +170,147 @@ func TestWebhookDeliverySignsRetriesAndDeadLetters(t *testing.T) {
 	}
 	_ = identitypostgres.NewAuditRecorder
 }
+
+func TestWebhookAPIWorkerRestartAndOutboxDelivery(t *testing.T) {
+	ensureMigrations(t)
+	ctx := context.Background()
+	tenantID := uniqueTenantID(t)
+	sim := startProviderSimulator(t)
+	providerID := "alpha-pay"
+	api := startAPI(t, tenantID,
+		"NEXO_PROVIDERS="+providersConfigJSON(providerID, sim.baseURL),
+		"NEXO_DEFAULT_PROVIDER_ID="+providerID,
+		"NEXO_WEBHOOK_ALLOW_PRIVATE=true",
+	)
+	merchantID := seedTenant(t, tenantID)
+	tokenResp := api.doNoAuth(http.MethodPost, "/_dev/tokens", map[string]any{
+		"tenant_id": tenantID, "subject": "merchant-operator", "merchant_id": merchantID, "roles": []string{"admin"},
+	})
+	if tokenResp.Status != http.StatusOK {
+		t.Fatalf("mint merchant token status = %d body=%s", tokenResp.Status, tokenResp.Body)
+	}
+	var tokenPayload struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(tokenResp.Body, &tokenPayload); err != nil || tokenPayload.Token == "" {
+		t.Fatalf("decode merchant token: %v body=%s", err, tokenResp.Body)
+	}
+
+	var (
+		mu       sync.Mutex
+		requests int
+		gotEvent string
+		gotBody  []byte
+		gotTS    int64
+		gotSig   string
+	)
+	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		requests++
+		gotEvent = r.Header.Get("Nexo-Event-Id")
+		if requests == 1 {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		gotBody = make([]byte, r.ContentLength)
+		_, _ = r.Body.Read(gotBody)
+		gotTS, _ = strconv.ParseInt(r.Header.Get("Nexo-Timestamp"), 10, 64)
+		gotSig = r.Header.Get("Nexo-Signature")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer receiver.Close()
+
+	registerResp := api.doRequest(http.MethodPost, "/v1/webhooks/endpoints", map[string]any{
+		"url": receiver.URL + "/hook", "event_types": []string{"payment.captured.v1"},
+	}, tokenPayload.Token, nil)
+	if registerResp.Status != http.StatusCreated {
+		t.Fatalf("register endpoint status = %d body=%s", registerResp.Status, registerResp.Body)
+	}
+	validateResponse(t, http.MethodPost, "/v1/webhooks/endpoints", registerResp)
+	var registered struct {
+		Endpoint struct {
+			ID string `json:"id"`
+		} `json:"endpoint"`
+		Secret string `json:"secret"`
+	}
+	if err := json.Unmarshal(registerResp.Body, &registered); err != nil || registered.Endpoint.ID == "" || registered.Secret == "" {
+		t.Fatalf("decode registered endpoint: %v body=%s", err, registerResp.Body)
+	}
+
+	payment := capturedPayment(t, api, merchantID, 64000, "order-webhook-api-worker")
+	pool, err := pgxpool.New(ctx, dbURL)
+	if err != nil {
+		t.Fatalf("connect db: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	var (
+		eventID   string
+		eventType string
+		payload   []byte
+		occurred  time.Time
+	)
+	if err := pool.QueryRow(ctx, `
+		SELECT id, event_type, payload, created_at FROM platform_outbox
+		WHERE tenant_id = $1 AND aggregate_id = $2 AND event_type = 'payment.captured.v1'`,
+		tenantID, payment.ID).Scan(&eventID, &eventType, &payload, &occurred); err != nil {
+		t.Fatalf("load captured outbox event: %v", err)
+	}
+	consumer, _ := inbox.NewConsumer(pool, platformpostgres.NewUnitOfWork(pool), "webhook-dispatcher")
+	if err := consumer.Process(ctx, inbox.Event{
+		ID: eventID, TenantID: tenantID, AggregateType: "payment", AggregateID: payment.ID,
+		Type: eventType, Version: "v1", Payload: payload, OccurredAt: occurred, Topic: "nexo.payment.captured.v1",
+	}, inbox.NewWebhookDispatcherHandler(pool)); err != nil {
+		t.Fatalf("dispatch outbox event to webhook consumer: %v", err)
+	}
+
+	workerEnv := []string{
+		"NEXO_WEBHOOK_ALLOW_PRIVATE=true",
+		"NEXO_WEBHOOK_DISPATCH_INTERVAL_MS=50",
+		"NEXO_WEBHOOK_BASE_BACKOFF_MS=1000",
+		"NEXO_WEBHOOK_MAX_BACKOFF_MS=1000",
+		"NEXO_WEBHOOK_MAX_ATTEMPTS=5",
+		"NEXO_RECOVERY_INTERVAL_MS=60000",
+		"NEXO_RECONCILIATION_INTERVAL_MS=60000",
+		"NEXO_DEFAULT_PROVIDER_ID=stub",
+	}
+	worker := startWorker(t, workerEnv...)
+	waitFor(t, 10*time.Second, "first webhook attempt failed", func() bool {
+		return scalarInt(t, `SELECT attempts FROM webhooks_deliveries WHERE tenant_id = $1 AND endpoint_id = $2 AND event_id = $3`, tenantID, registered.Endpoint.ID, eventID) == 1
+	})
+	if err := worker.stop(); err != nil {
+		t.Fatalf("first worker stop error = %v", err)
+	}
+	if got := scalarString(t, `SELECT status FROM webhooks_deliveries WHERE tenant_id = $1 AND endpoint_id = $2 AND event_id = $3`, tenantID, registered.Endpoint.ID, eventID); got != "PENDING" {
+		t.Fatalf("delivery status after worker stop = %s, want PENDING", got)
+	}
+
+	restarted := startWorker(t, workerEnv...)
+	waitFor(t, 10*time.Second, "webhook delivered after worker restart", func() bool {
+		return scalarString(t, `SELECT status FROM webhooks_deliveries WHERE tenant_id = $1 AND endpoint_id = $2 AND event_id = $3`, tenantID, registered.Endpoint.ID, eventID) == "DELIVERED"
+	})
+	if got := scalarInt(t, `SELECT attempts FROM webhooks_deliveries WHERE tenant_id = $1 AND endpoint_id = $2 AND event_id = $3`, tenantID, registered.Endpoint.ID, eventID); got != 2 {
+		t.Fatalf("delivery attempts after restart = %d, want 2", got)
+	}
+	listResp := api.doRequest(http.MethodGet, "/v1/webhooks/deliveries?endpoint_id="+registered.Endpoint.ID, nil, tokenPayload.Token, nil)
+	if listResp.Status != http.StatusOK {
+		t.Fatalf("list deliveries status = %d body=%s", listResp.Status, listResp.Body)
+	}
+	validateResponse(t, http.MethodGet, "/v1/webhooks/deliveries", listResp)
+	mu.Lock()
+	if gotEvent != eventID {
+		t.Fatalf("delivered event id = %q, want %s", gotEvent, eventID)
+	}
+	parts := strings.Split(gotSig, ",")
+	if len(parts) != 2 {
+		t.Fatalf("signature header = %q", gotSig)
+	}
+	sig := webhookdomain.Signature{Timestamp: gotTS, V1: strings.TrimPrefix(parts[1], "v1=")}
+	if err := webhookdomain.Verify([]byte(registered.Secret), gotTS, gotBody, sig, time.Unix(gotTS, 0), time.Minute); err != nil {
+		t.Fatalf("delivered signature verification error = %v", err)
+	}
+	mu.Unlock()
+	if err := restarted.stop(); err != nil {
+		t.Fatalf("restarted worker stop error = %v", err)
+	}
+}

@@ -31,7 +31,7 @@ func ValidateDestination(ctx context.Context, rawURL string, resolver Resolver, 
 		return ResolvedTarget{}, fmt.Errorf("invalid destination URL")
 	}
 	scheme := strings.ToLower(parsed.Scheme)
-	if scheme != "https" && !(allowPrivate && scheme == "http") {
+	if scheme != "https" && (!allowPrivate || scheme != "http") {
 		return ResolvedTarget{}, fmt.Errorf("destination scheme %q is not allowed", parsed.Scheme)
 	}
 	if parsed.User != nil {

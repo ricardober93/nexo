@@ -9,6 +9,13 @@ created_by:
     name: "DeepSeek V4.1 Flash"
     version: "1214"
     reasoning_effort: "high"
+implemented_by:
+  tool: "OpenCode"
+  model:
+    name: "DeepSeek V4.1 Flash"
+    version: "1214"
+    reasoning_effort: "high"
+last_implementation_at: "2026-12-26T01:51:18Z"
 ---
 
 # Webhooks fiables y firmados
@@ -82,14 +89,14 @@ type Resolver interface { LookupIPAddr(ctx context.Context, host string) ([]neti
 - `internal/webhooks/domain/signature_test.go`: firma valida, cuerpo alterado, timestamp antiguo y tolerancia; `ValidateDestination` rechaza 127.0.0.1, 10.0.0.0/8, 169.254.169.254 y esquemas no HTTPS, y acepta una URL publica valida.
 - `tests/integration/webhooks_delivery_test.go` (PostgreSQL + receptor HTTP de prueba): un evento confirmado del outbox crea una entrega por endpoint suscrito; un endpoint que falla tres veces y luego responde 2xx recupera la entrega con el mismo event ID; al agotar intentos queda DEAD; el reinicio del worker retoma pendientes sin perder intentos; una redireccion a red privada se rechaza; un evento revertido no crea entregas.
 
-- [ ] Crear las migraciones de endpoints y entregas con la unicidad por endpoint y evento.
-- [ ] Implementar el dominio de firma, verificacion y validacion de destino con sus pruebas unitarias.
-- [ ] Implementar `WebhookService` con registro, listado, borrado y despacho de entregas y sus repositorios sqlc.
-- [ ] Implementar el consumidor de eventos que crea entregas solo para endpoints suscritos y activos.
-- [ ] Implementar el despachador HTTP con firma, timeouts, reintentos con backoff y jitter, y el worker en `cmd/worker`.
-- [ ] Exponer los endpoints de endpoints y entregas con errores RFC 9457 y actualizar `contracts/openapi/nexo.yaml`.
-- [ ] Escribir las pruebas de integracion de firma, recuperacion tras fallos, reinicio, DEAD y SSRF.
-- [ ] Verificar typecheck, lint y todas las suites de pruebas con los comandos de verificacion del proyecto, y comprobar el comportamiento de la fase en la app en ejecucion. Corregir los problemas si los hay.
+- [x] Crear las migraciones de endpoints y entregas con la unicidad por endpoint y evento.
+- [x] Implementar el dominio de firma, verificacion y validacion de destino con sus pruebas unitarias.
+- [x] Implementar `WebhookService` con registro, listado, borrado y despacho de entregas y sus repositorios sqlc.
+- [x] Implementar el consumidor de eventos que crea entregas solo para endpoints suscritos y activos.
+- [x] Implementar el despachador HTTP con firma, timeouts, reintentos con backoff y jitter, y el worker en `cmd/worker`.
+- [x] Exponer los endpoints de endpoints y entregas con errores RFC 9457 y actualizar `contracts/openapi/nexo.yaml`.
+- [x] Escribir las pruebas de integracion de firma, recuperacion tras fallos, reinicio, DEAD y SSRF.
+- [x] Verificar typecheck, lint y todas las suites de pruebas con los comandos de verificacion del proyecto, y comprobar el comportamiento de la fase en la app en ejecucion. Corregir los problemas si los hay.
 
 ### Phase 2: Replay auditado, hardening SSRF y observabilidad
 
@@ -126,6 +133,6 @@ Entrega el replay manual auditado, el endurecimiento de la conexion HTTP contra 
 
 ## Next step
 
-Run `/openspec-apply-change` to implement the first phase.
+Run `/openspec-apply-change` to implement the next phase: Phase 2 (Replay auditado, hardening SSRF y observabilidad).
 
 Un webhook firmado, reintentado y sin puertas traseras hacia la red privada. 🐢 💨
