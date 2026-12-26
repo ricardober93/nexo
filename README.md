@@ -75,6 +75,21 @@ NEXO_API_PORT=8080 swift scripts/run-sdk-example.swift
 
 El ejemplo `examples/typescript/capture-payment.ts` crea, autoriza, consulta y captura un pago contra el sandbox usando el SDK. Las guias de sandbox, idempotencia, errores RFC 9457, pagos UNKNOWN y webhooks con verificacion de firma estan en `docs/guides/`. Las pruebas de contrato OpenAPI estan en `tests/contract/openapi_test.go` y las del SDK contra la API sandbox en `tests/integration/sdk_contract_test.go` y `sdk/typescript/test/`.
 
+## Dashboard de operaciones
+
+El dashboard esta en `web/` (React, TypeScript, Vite, Tailwind CSS y TanStack Query). Consume solo la API `/v1`, usa OIDC Authorization Code + PKCE y muestra un aviso permanente de entorno sandbox; en local se puede habilitar el login de desarrollo con `VITE_DEV_AUTH=true`:
+
+```bash
+npm ci --prefix web
+npm run generate:types --prefix web
+npm run typecheck --prefix web
+npm run lint --prefix web
+npm test --prefix web
+npm run build --prefix web
+```
+
+La API expone `GET /v1/payments` con filtros (`status`, `merchant_id`, `created_from`, `created_to`) y paginacion por cursor, y `GET /v1/payments/{id}/timeline` con transiciones, intentos, operaciones de proveedor, asientos contables, entregas de webhook y decision de ruteo del pago, siempre acotados al tenant autenticado. Las pruebas end-to-end de Playwright estan en `web/e2e/` y se documentan en `web/README.md`.
+
 ## Verificacion
 
 ```bash
@@ -98,6 +113,7 @@ internal/
 migrations/              # migraciones Goose
 contracts/openapi/       # contrato HTTP
 sdk/typescript/          # SDK tipado, changelog y pruebas
+web/                     # dashboard React y pruebas unitarias/e2e
 examples/typescript/     # ejemplo ejecutable de captura
 tests/{architecture,contract,integration}/
 docs/{adr,architecture,guides,runbooks}/

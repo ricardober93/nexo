@@ -51,6 +51,35 @@ RETURNING id, tenant_id, merchant_id, amount_minor, currency, status,
           pending_operation, pending_attempt_id,
           reference, version, created_at, updated_at;
 
+-- name: ListPayments :many
+SELECT id, tenant_id, merchant_id, amount_minor, currency, status,
+       captured_minor, refunded_minor, refunded_reserved_minor,
+       pending_operation, pending_attempt_id,
+       reference, version, created_at, updated_at
+FROM payments_payment_intents
+WHERE tenant_id = $1
+  AND (sqlc.arg('status')::text = '' OR status = sqlc.arg('status'))
+  AND (sqlc.arg('merchant_id')::text = '' OR merchant_id = sqlc.arg('merchant_id'))
+  AND (sqlc.narg('created_from')::timestamptz IS NULL OR created_at >= sqlc.narg('created_from'))
+  AND (sqlc.narg('created_to')::timestamptz IS NULL OR created_at < sqlc.narg('created_to'))
+ORDER BY created_at DESC, id DESC
+LIMIT sqlc.arg('limit');
+
+-- name: ListPaymentsAfter :many
+SELECT id, tenant_id, merchant_id, amount_minor, currency, status,
+       captured_minor, refunded_minor, refunded_reserved_minor,
+       pending_operation, pending_attempt_id,
+       reference, version, created_at, updated_at
+FROM payments_payment_intents
+WHERE tenant_id = $1
+  AND (sqlc.arg('status')::text = '' OR status = sqlc.arg('status'))
+  AND (sqlc.arg('merchant_id')::text = '' OR merchant_id = sqlc.arg('merchant_id'))
+  AND (sqlc.narg('created_from')::timestamptz IS NULL OR created_at >= sqlc.narg('created_from'))
+  AND (sqlc.narg('created_to')::timestamptz IS NULL OR created_at < sqlc.narg('created_to'))
+  AND (created_at, id) < (sqlc.arg('cursor_at')::timestamptz, sqlc.arg('cursor_id')::text)
+ORDER BY created_at DESC, id DESC
+LIMIT sqlc.arg('limit');
+
 -- name: CreateAttempt :exec
 INSERT INTO payments_attempts (
     id, tenant_id, payment_id, provider_id, operation, status,
@@ -105,6 +134,12 @@ INSERT INTO payments_status_history (
 ) VALUES (
     $1, $2, $3, $4, $5, $6, $7, $8
 );
+
+-- name: ListStatusHistory :many
+SELECT id, tenant_id, payment_id, attempt_id, from_status, to_status, reason, occurred_at
+FROM payments_status_history
+WHERE tenant_id = $1 AND payment_id = $2
+ORDER BY occurred_at ASC, id ASC;
 
 -- name: ConfirmedPaymentStats :one
 SELECT count(*)::bigint AS payment_count,

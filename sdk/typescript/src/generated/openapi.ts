@@ -103,7 +103,12 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * Lista los pagos del tenant autenticado con filtros y paginacion
+         * @description Devuelve los pagos del tenant derivado del principal autenticado, ordenados
+         *     por created_at DESC, id DESC. El cursor es opaco y se obtiene en next_cursor.
+         */
+        get: operations["listPayments"];
         put?: never;
         /**
          * Crea una intencion de pago en estado CREATED
@@ -127,6 +132,28 @@ export interface paths {
         };
         /** Consulta un pago del tenant autenticado */
         get: operations["getPayment"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/payments/{id}/timeline": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Devuelve la linea de tiempo de investigacion de un pago
+         * @description Agrega transiciones de estado, intentos, operaciones de proveedor,
+         *     asientos contables, entregas de webhook y la decision de ruteo del pago,
+         *     siempre acotado al tenant autenticado.
+         */
+        get: operations["getPaymentTimeline"];
         put?: never;
         post?: never;
         delete?: never;
@@ -644,6 +671,44 @@ export interface components {
             updated_at: string;
             risk?: components["schemas"]["RiskAssessment"];
         };
+        PaymentsPage: {
+            data: components["schemas"]["Payment"][];
+            next_cursor?: string;
+        };
+        StatusTransition: {
+            id: string;
+            payment_id: string;
+            attempt_id?: string;
+            from_status?: string;
+            to_status: components["schemas"]["PaymentStatus"];
+            reason: string;
+            /** Format: date-time */
+            occurred_at: string;
+        };
+        ProviderOperation: {
+            id: string;
+            payment_id: string;
+            attempt_id: string;
+            provider_id: string;
+            /** @enum {string} */
+            type: "AUTHORIZE" | "CAPTURE" | "CANCEL";
+            /** @enum {string} */
+            state: "PENDING" | "SUCCEEDED" | "FAILED" | "UNKNOWN";
+            provider_reference?: string;
+            error_class?: string;
+            /** Format: date-time */
+            started_at: string;
+            /** Format: date-time */
+            finished_at?: string;
+        };
+        PaymentTimeline: {
+            transitions: components["schemas"]["StatusTransition"][];
+            attempts: components["schemas"]["PaymentAttempt"][];
+            provider_operations: components["schemas"]["ProviderOperation"][];
+            ledger_entries: components["schemas"]["LedgerEntry"][];
+            webhook_deliveries: components["schemas"]["WebhookDelivery"][];
+            routing_decision?: components["schemas"]["RoutingDecision"];
+        };
         RiskExplanation: {
             rule_id: string;
             /** @enum {string} */
@@ -1107,6 +1172,40 @@ export interface operations {
             503: components["responses"]["Problem"];
         };
     };
+    listPayments: {
+        parameters: {
+            query?: {
+                status?: components["schemas"]["PaymentStatus"];
+                merchant_id?: string;
+                /** @description Inicio inclusivo del rango de creacion en RFC 3339 */
+                created_from?: string;
+                /** @description Fin exclusivo del rango de creacion en RFC 3339 */
+                created_to?: string;
+                cursor?: components["parameters"]["Cursor"];
+                limit?: components["parameters"]["Limit"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Pagina de pagos */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PaymentsPage"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            429: components["responses"]["TooManyRequests"];
+            500: components["responses"]["Problem"];
+        };
+    };
     createPayment: {
         parameters: {
             query?: never;
@@ -1165,6 +1264,33 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Payment"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            429: components["responses"]["TooManyRequests"];
+            500: components["responses"]["Problem"];
+        };
+    };
+    getPaymentTimeline: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["PaymentId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Linea de tiempo del pago */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PaymentTimeline"];
                 };
             };
             401: components["responses"]["Problem"];

@@ -42,3 +42,32 @@ func (r *HistoryRepository) Append(ctx context.Context, t domain.StatusTransitio
 	}
 	return nil
 }
+
+// ListByPayment returns the immutable status transitions of a payment in
+// chronological order, scoped to its tenant.
+func (r *HistoryRepository) ListByPayment(ctx context.Context, tenantID, paymentID string) ([]domain.StatusTransition, error) {
+	if err := postgres.RequireTenant(tenantID); err != nil {
+		return nil, err
+	}
+	rows, err := paymentstore.New(postgres.Querier(ctx, r.pool)).ListStatusHistory(ctx, paymentstore.ListStatusHistoryParams{
+		TenantID:  tenantID,
+		PaymentID: paymentID,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list status history: %w", err)
+	}
+	out := make([]domain.StatusTransition, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, domain.StatusTransition{
+			ID:         row.ID,
+			TenantID:   row.TenantID,
+			PaymentID:  row.PaymentID,
+			AttemptID:  row.AttemptID,
+			From:       domain.PaymentStatus(row.FromStatus),
+			To:         domain.PaymentStatus(row.ToStatus),
+			Reason:     row.Reason,
+			OccurredAt: row.OccurredAt.UTC(),
+		})
+	}
+	return out, nil
+}

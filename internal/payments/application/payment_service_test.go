@@ -73,6 +73,46 @@ func (r *fakePayments) ConfirmedStats(_ context.Context, _, _, _ string, _, _ ti
 	return 0, 0, nil
 }
 
+func (r *fakePayments) List(_ context.Context, tenantID string, filter PaymentFilter, after *PaymentCursor, limit int) ([]domain.PaymentIntent, error) {
+	var out []domain.PaymentIntent
+	for _, p := range r.items {
+		if p.TenantID != tenantID {
+			continue
+		}
+		if filter.Status != "" && string(p.Status) != filter.Status {
+			continue
+		}
+		if filter.MerchantID != "" && p.MerchantID != filter.MerchantID {
+			continue
+		}
+		if filter.CreatedFrom != nil && p.CreatedAt.Before(*filter.CreatedFrom) {
+			continue
+		}
+		if filter.CreatedTo != nil && !p.CreatedAt.Before(*filter.CreatedTo) {
+			continue
+		}
+		if after != nil {
+			if p.CreatedAt.After(after.CreatedAt) {
+				continue
+			}
+			if p.CreatedAt.Equal(after.CreatedAt) && p.ID >= after.ID {
+				continue
+			}
+		}
+		out = append(out, p)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].CreatedAt.After(out[j].CreatedAt)
+		}
+		return out[i].ID > out[j].ID
+	})
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
 func (r *fakePayments) ReserveRefund(_ context.Context, tenantID, paymentID string, amount domain.Money, now time.Time) (domain.PaymentIntent, error) {
 	current, ok := r.items[paymentKey(tenantID, paymentID)]
 	if !ok {
@@ -289,6 +329,16 @@ type fakeHistory struct{ transitions []domain.StatusTransition }
 func (r *fakeHistory) Append(_ context.Context, t domain.StatusTransition) error {
 	r.transitions = append(r.transitions, t)
 	return nil
+}
+
+func (r *fakeHistory) ListByPayment(_ context.Context, tenantID, paymentID string) ([]domain.StatusTransition, error) {
+	out := make([]domain.StatusTransition, 0)
+	for _, t := range r.transitions {
+		if t.TenantID == tenantID && t.PaymentID == paymentID {
+			out = append(out, t)
+		}
+	}
+	return out, nil
 }
 
 type fakeMerchants struct{ exists map[string]bool }
@@ -682,6 +732,22 @@ func (r *fakeProviderOperations) GetByAttempt(_ context.Context, tenantID, attem
 		return ProviderOperation{}, ErrProviderOperationNotFound
 	}
 	return op, nil
+}
+
+func (r *fakeProviderOperations) ListByPayment(_ context.Context, tenantID, paymentID string) ([]ProviderOperation, error) {
+	out := make([]ProviderOperation, 0)
+	for _, op := range r.items {
+		if op.TenantID == tenantID && op.PaymentID == paymentID {
+			out = append(out, op)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].StartedAt.Equal(out[j].StartedAt) {
+			return out[i].StartedAt.Before(out[j].StartedAt)
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out, nil
 }
 
 type fakeLedgerPoster struct {

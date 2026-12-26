@@ -162,6 +162,25 @@ func (r *Repository) ListDeliveries(ctx context.Context, tenantID, endpointID, s
 	return scanDeliveries(rows)
 }
 
+// ListDeliveriesByPayment returns the deliveries whose event payload references
+// the payment, scoped to its tenant and ordered chronologically.
+func (r *Repository) ListDeliveriesByPayment(ctx context.Context, tenantID, paymentID string) ([]domain.Delivery, error) {
+	if err := postgres.RequireTenant(tenantID); err != nil {
+		return nil, err
+	}
+	rows, err := postgres.Querier(ctx, r.pool).Query(ctx, `
+		SELECT id, tenant_id, endpoint_id, event_id, event_type, payload, status, attempts,
+		       next_attempt_at, last_status_code, last_error, created_at, delivered_at, last_duration_ms
+		FROM webhooks_deliveries
+		WHERE tenant_id = $1 AND payload->>'payment_id' = $2
+		ORDER BY created_at ASC, id ASC`, tenantID, paymentID)
+	if err != nil {
+		return nil, fmt.Errorf("list webhook deliveries by payment: %w", err)
+	}
+	defer rows.Close()
+	return scanDeliveries(rows)
+}
+
 func (r *Repository) ListPending(ctx context.Context, now time.Time, limit int) ([]domain.Delivery, error) {
 	rows, err := r.pool.Query(ctx, `
 		SELECT id, tenant_id, endpoint_id, event_id, event_type, payload, status, attempts,

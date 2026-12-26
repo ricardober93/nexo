@@ -46,6 +46,21 @@ type RefundCursor struct {
 	ID        string
 }
 
+// PaymentCursor is the keyset position for paginating payments, ordered by
+// created_at DESC, id DESC.
+type PaymentCursor struct {
+	CreatedAt time.Time
+	ID        string
+}
+
+// PaymentFilter narrows the payments returned by the list query.
+type PaymentFilter struct {
+	Status      string
+	MerchantID  string
+	CreatedFrom *time.Time
+	CreatedTo   *time.Time
+}
+
 // PaymentRepository persists payment intents.
 type PaymentRepository interface {
 	Create(ctx context.Context, p domain.PaymentIntent) error
@@ -54,6 +69,7 @@ type PaymentRepository interface {
 	Update(ctx context.Context, p domain.PaymentIntent, expectedVersion int64) error
 	ReserveRefund(ctx context.Context, tenantID, paymentID string, amount domain.Money, now time.Time) (domain.PaymentIntent, error)
 	ConfirmedStats(ctx context.Context, tenantID, merchantID, currency string, from, to time.Time) (count int64, amountMinor int64, err error)
+	List(ctx context.Context, tenantID string, filter PaymentFilter, after *PaymentCursor, limit int) ([]domain.PaymentIntent, error)
 }
 
 // RefundRepository persists refunds.
@@ -84,6 +100,7 @@ type AttemptRepository interface {
 // HistoryRepository appends immutable status transitions.
 type HistoryRepository interface {
 	Append(ctx context.Context, transition domain.StatusTransition) error
+	ListByPayment(ctx context.Context, tenantID, paymentID string) ([]domain.StatusTransition, error)
 }
 
 // MerchantDirectory checks that a merchant belongs to a tenant.

@@ -1,0 +1,88 @@
+name: Web
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: nexo
+          POSTGRES_PASSWORD: nexo
+          POSTGRES_DB: nexo
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U nexo -d nexo"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install dashboard dependencies
+        run: npm ci --prefix web
+
+      - name: Lint dashboard
+        run: npm run lint --prefix web
+
+      - name: Typecheck dashboard
+        run: npm run typecheck --prefix web
+
+      - name: Dashboard unit tests
+        run: npm test --prefix web
+
+      - name: Build dashboard
+        run: npm run build --prefix web
+
+      - name: Install Playwright Chromium
+        working-directory: web
+        run: npx playwright install --with-deps chromium
+
+      - name: Build API
+        run: go build -o /tmp/nexo-api ./cmd/api
+
+      - name: Start API for E2E
+        run: |
+          NEXO_DATABASE_URL="postgres://nexo:nexo@localhost:5432/nexo?sslmode=disable" \
+          NEXO_HTTP_ADDR="127.0.0.1:18090" \
+          NEXO_AUTO_MIGRATE="true" \
+          NEXO_AUTH_DEV_MODE="true" \
+          NEXO_STUB_AUTHORIZE_OUTCOME="UNKNOWN" \
+          NEXO_LOG_LEVEL="error" \
+          /tmp/nexo-api > /tmp/nexo-api.log 2>&1 &
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:18090/readyz > /dev/null; then
+              exit 0
+            fi
+            sleep 1
+          done
+          cat /tmp/nexo-api.log
+          exit 1
+
+      - name: Dashboard E2E tests
+        env:
+          E2E_API_PROXY_TARGET: http://127.0.0.1:18090
+        run: npm run test:e2e --prefix web

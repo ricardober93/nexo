@@ -46,6 +46,7 @@ type ProviderOperationRepository interface {
 	Create(ctx context.Context, op ProviderOperation) error
 	FinishByAttempt(ctx context.Context, tenantID, attemptID string, state ProviderOperationState, providerReference, errorClass string, finishedAt time.Time) error
 	GetByAttempt(ctx context.Context, tenantID, attemptID string) (ProviderOperation, error)
+	ListByPayment(ctx context.Context, tenantID, paymentID string) ([]ProviderOperation, error)
 }
 
 // providerIdempotencyKey derives the stable key sent to the provider for an

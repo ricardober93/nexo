@@ -120,3 +120,50 @@ func (q *Queries) GetProviderOperationByAttempt(ctx context.Context, arg GetProv
 	)
 	return i, err
 }
+
+const listProviderOperationsByPayment = `-- name: ListProviderOperationsByPayment :many
+SELECT id, tenant_id, payment_id, attempt_id, provider_id, type, idempotency_key,
+       request_hash, state, provider_reference, error_class, started_at, finished_at
+FROM payments_provider_operations
+WHERE tenant_id = $1 AND payment_id = $2
+ORDER BY started_at ASC, id ASC
+`
+
+type ListProviderOperationsByPaymentParams struct {
+	TenantID  string
+	PaymentID string
+}
+
+func (q *Queries) ListProviderOperationsByPayment(ctx context.Context, arg ListProviderOperationsByPaymentParams) ([]PaymentsProviderOperation, error) {
+	rows, err := q.db.Query(ctx, listProviderOperationsByPayment, arg.TenantID, arg.PaymentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []PaymentsProviderOperation{}
+	for rows.Next() {
+		var i PaymentsProviderOperation
+		if err := rows.Scan(
+			&i.ID,
+			&i.TenantID,
+			&i.PaymentID,
+			&i.AttemptID,
+			&i.ProviderID,
+			&i.Type,
+			&i.IdempotencyKey,
+			&i.RequestHash,
+			&i.State,
+			&i.ProviderReference,
+			&i.ErrorClass,
+			&i.StartedAt,
+			&i.FinishedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}

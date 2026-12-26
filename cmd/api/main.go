@@ -26,6 +26,7 @@ import (
 	ledgerapplication "github.com/ricardober93/nexo/internal/ledger/application"
 	paymenthttp "github.com/ricardober93/nexo/internal/payments/adapters/http"
 	paymentpostgres "github.com/ricardober93/nexo/internal/payments/adapters/postgres"
+	paymenttimeline "github.com/ricardober93/nexo/internal/payments/adapters/timeline"
 	"github.com/ricardober93/nexo/internal/payments/application"
 	"github.com/ricardober93/nexo/internal/platform/clock"
 	"github.com/ricardober93/nexo/internal/platform/config"
@@ -208,6 +209,29 @@ func run() error {
 	}
 	riskAdapter := riskpayments.NewAdapter(riskService)
 
+	webhookCipher, err := webhookcrypto.NewAESGCM(cfg.WebhookKey())
+	if err != nil {
+		return err
+	}
+	webhookService, err := webhookapplication.NewWebhookService(webhookapplication.Dependencies{
+		Endpoints:    webhookpostgres.NewRepository(pool),
+		Deliveries:   webhookpostgres.NewRepository(pool),
+		Cipher:       webhookCipher,
+		Resolver:     webhookclient.NetResolver{},
+		Dispatcher:   webhookclient.New(),
+		Audit:        webhookidentity.NewAuditRecorder(identitypostgres.NewAuditRecorder(pool)),
+		UnitOfWork:   postgres.NewUnitOfWork(pool),
+		Clock:        clock.System{},
+		IDs:          idgen.UUIDv7{},
+		AllowPrivate: cfg.WebhookAllowPrivate,
+		MaxAttempts:  cfg.WebhookMaxAttempts,
+		BaseBackoff:  cfg.WebhookBaseBackoff,
+		MaxBackoff:   cfg.WebhookMaxBackoff,
+	})
+	if err != nil {
+		return err
+	}
+
 	service, err := application.NewPaymentService(application.Dependencies{
 		Payments:               paymentpostgres.NewPaymentRepository(pool),
 		Attempts:               paymentpostgres.NewAttemptRepository(pool),
@@ -228,6 +252,7 @@ func run() error {
 		Reconciliation:         paymentpostgres.NewReconciliationRepository(pool),
 		Router:                 routingRouter,
 		Risk:                   riskAdapter,
+		Timeline:               paymenttimeline.NewReader(ledgerService, webhookService, routingService),
 		IdempotencyWaitTimeout: cfg.IdempotencyWaitTimeout,
 		IdempotencyLease:       cfg.IdempotencyLease,
 		OwnerID:                fmt.Sprintf("%s-api-%d", cfg.InstanceID, os.Getpid()),
@@ -257,28 +282,6 @@ func run() error {
 		return err
 	}
 	reconciliationHandler := reconciliationhttp.NewHandler(reconciliationService, logger, authorizer)
-	webhookCipher, err := webhookcrypto.NewAESGCM(cfg.WebhookKey())
-	if err != nil {
-		return err
-	}
-	webhookService, err := webhookapplication.NewWebhookService(webhookapplication.Dependencies{
-		Endpoints:    webhookpostgres.NewRepository(pool),
-		Deliveries:   webhookpostgres.NewRepository(pool),
-		Cipher:       webhookCipher,
-		Resolver:     webhookclient.NetResolver{},
-		Dispatcher:   webhookclient.New(),
-		Audit:        webhookidentity.NewAuditRecorder(identitypostgres.NewAuditRecorder(pool)),
-		UnitOfWork:   postgres.NewUnitOfWork(pool),
-		Clock:        clock.System{},
-		IDs:          idgen.UUIDv7{},
-		AllowPrivate: cfg.WebhookAllowPrivate,
-		MaxAttempts:  cfg.WebhookMaxAttempts,
-		BaseBackoff:  cfg.WebhookBaseBackoff,
-		MaxBackoff:   cfg.WebhookMaxBackoff,
-	})
-	if err != nil {
-		return err
-	}
 	webhookHandler := webhookhttp.NewHandler(webhookService, logger, authorizer)
 	routingHandler := routinghttp.NewHandler(routingService, logger, authorizer)
 	rHandler := riskhttp.NewHandler(riskService, logger, authorizer)

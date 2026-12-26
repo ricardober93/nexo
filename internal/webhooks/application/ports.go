@@ -41,6 +41,7 @@ type DeliveryStore interface {
 	Insert(ctx context.Context, delivery domain.Delivery) error
 	GetDelivery(ctx context.Context, tenantID, id string) (domain.Delivery, error)
 	ListDeliveries(ctx context.Context, tenantID string, endpointID, status string, after *DeliveryCursor, limit int) ([]domain.Delivery, error)
+	ListDeliveriesByPayment(ctx context.Context, tenantID, paymentID string) ([]domain.Delivery, error)
 	ListPending(ctx context.Context, now time.Time, limit int) ([]domain.Delivery, error)
 	Update(ctx context.Context, delivery domain.Delivery) error
 	Metrics(ctx context.Context) (DeliveryMetrics, error)

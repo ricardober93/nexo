@@ -38,6 +38,7 @@ type Dependencies struct {
 	Reconciliation         ReconciliationSource
 	Router                 RouteSelector
 	Risk                   RiskEvaluator
+	Timeline               TimelineReader
 	IdempotencyWaitTimeout time.Duration
 	IdempotencyTTL         time.Duration
 	IdempotencyLease       time.Duration
@@ -65,6 +66,7 @@ type PaymentService struct {
 	reconciliation         ReconciliationSource
 	router                 RouteSelector
 	risk                   RiskEvaluator
+	timeline               TimelineReader
 	idempotencyWaitTimeout time.Duration
 	idempotencyTTL         time.Duration
 	idempotencyLease       time.Duration
@@ -119,6 +121,7 @@ func NewPaymentService(deps Dependencies) (*PaymentService, error) {
 		reconciliation:         deps.Reconciliation,
 		router:                 deps.Router,
 		risk:                   deps.Risk,
+		timeline:               deps.Timeline,
 		idempotencyWaitTimeout: waitTimeout,
 		idempotencyTTL:         recordTTL,
 		idempotencyLease:       leaseTTL,

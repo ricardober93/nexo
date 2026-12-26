@@ -46,6 +46,46 @@ func (r paymentRow) toDomain() domain.PaymentIntent {
 	}
 }
 
+func toDomainPaymentFromList(row paymentstore.ListPaymentsRow) domain.PaymentIntent {
+	return paymentRow{
+		ID:                    row.ID,
+		TenantID:              row.TenantID,
+		MerchantID:            row.MerchantID,
+		AmountMinor:           row.AmountMinor,
+		Currency:              row.Currency,
+		Status:                row.Status,
+		CapturedMinor:         row.CapturedMinor,
+		RefundedMinor:         row.RefundedMinor,
+		RefundedReservedMinor: row.RefundedReservedMinor,
+		PendingOperation:      row.PendingOperation,
+		PendingAttemptID:      row.PendingAttemptID,
+		Reference:             row.Reference,
+		Version:               row.Version,
+		CreatedAt:             row.CreatedAt,
+		UpdatedAt:             row.UpdatedAt,
+	}.toDomain()
+}
+
+func toDomainPaymentFromListAfter(row paymentstore.ListPaymentsAfterRow) domain.PaymentIntent {
+	return paymentRow{
+		ID:                    row.ID,
+		TenantID:              row.TenantID,
+		MerchantID:            row.MerchantID,
+		AmountMinor:           row.AmountMinor,
+		Currency:              row.Currency,
+		Status:                row.Status,
+		CapturedMinor:         row.CapturedMinor,
+		RefundedMinor:         row.RefundedMinor,
+		RefundedReservedMinor: row.RefundedReservedMinor,
+		PendingOperation:      row.PendingOperation,
+		PendingAttemptID:      row.PendingAttemptID,
+		Reference:             row.Reference,
+		Version:               row.Version,
+		CreatedAt:             row.CreatedAt,
+		UpdatedAt:             row.UpdatedAt,
+	}.toDomain()
+}
+
 func toDomainPaymentFromGet(row paymentstore.GetPaymentRow) domain.PaymentIntent {
 	return paymentRow{
 		ID:                    row.ID,

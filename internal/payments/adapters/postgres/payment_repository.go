@@ -149,6 +149,51 @@ func (r *PaymentRepository) ReserveRefund(ctx context.Context, tenantID, payment
 	return toDomainPaymentFromReserveRefund(row), nil
 }
 
+// List returns a tenant-scoped page of payments ordered by created_at DESC,
+// id DESC using keyset pagination.
+func (r *PaymentRepository) List(ctx context.Context, tenantID string, filter application.PaymentFilter, after *application.PaymentCursor, limit int) ([]domain.PaymentIntent, error) {
+	if err := postgres.RequireTenant(tenantID); err != nil {
+		return nil, err
+	}
+	q := r.queries(ctx)
+	if after == nil {
+		rows, err := q.ListPayments(ctx, paymentstore.ListPaymentsParams{
+			TenantID:    tenantID,
+			Status:      filter.Status,
+			MerchantID:  filter.MerchantID,
+			CreatedFrom: filter.CreatedFrom,
+			CreatedTo:   filter.CreatedTo,
+			Limit:       int32(limit),
+		})
+		if err != nil {
+			return nil, fmt.Errorf("list payments: %w", err)
+		}
+		out := make([]domain.PaymentIntent, 0, len(rows))
+		for _, row := range rows {
+			out = append(out, toDomainPaymentFromList(row))
+		}
+		return out, nil
+	}
+	rows, err := q.ListPaymentsAfter(ctx, paymentstore.ListPaymentsAfterParams{
+		TenantID:    tenantID,
+		Status:      filter.Status,
+		MerchantID:  filter.MerchantID,
+		CreatedFrom: filter.CreatedFrom,
+		CreatedTo:   filter.CreatedTo,
+		CursorAt:    after.CreatedAt,
+		CursorID:    after.ID,
+		Limit:       int32(limit),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list payments after cursor: %w", err)
+	}
+	out := make([]domain.PaymentIntent, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, toDomainPaymentFromListAfter(row))
+	}
+	return out, nil
+}
+
 // ConfirmedStats aggregates confirmed payments in the given window.
 func (r *PaymentRepository) ConfirmedStats(ctx context.Context, tenantID, merchantID, currency string, from, to time.Time) (int64, int64, error) {
 	if err := postgres.RequireTenant(tenantID); err != nil {

@@ -9,6 +9,13 @@ created_by:
     name: "DeepSeek V4.1 Flash"
     version: "1214"
     reasoning_effort: "high"
+implemented_by:
+  tool: "OpenCode"
+  model:
+    name: "DeepSeek V4.1 Flash"
+    version: "1214"
+    reasoning_effort: "high"
+last_implementation_at: "2026-12-26T19:49:20Z"
 ---
 
 # Dashboard de operaciones
@@ -57,13 +64,13 @@ type PaymentFilters = { status?: PaymentStatus; merchantId?: string; createdFrom
 - `web/src/features/payments/payments.test.tsx` (Testing Library): los filtros envian los parametros correctos; estado vacio con accion para limpiar filtros; error con reintento; `PendingStatusBadge` distingue PROCESSING y UNKNOWN de estados definitivos.
 - `web/e2e/payment-investigation.spec.ts` (Playwright): un viewer inicia sesion, filtra UNKNOWN, abre el pago y ve timeline e intentos sin acciones de captura, reembolso ni resolucion.
 
-- [ ] Implementar `GET /v1/payments` con filtros y paginacion y `GET /v1/payments/{id}/timeline` en la API, y actualizar `contracts/openapi/nexo.yaml`.
-- [ ] Crear `web/` con Vite, TypeScript, Tailwind, TanStack Query y el cliente API generado desde OpenAPI.
-- [ ] Implementar el layout con navegacion, login OIDC, `SandboxBanner` y manejo de sesion y errores.
-- [ ] Implementar `PaymentsPage` con filtros, paginacion por cursor, `EmptyState` y `ErrorState`.
-- [ ] Implementar `PaymentDetailPage` con resumen, timeline, intentos, ledger y webhooks y `PendingStatusBadge`.
-- [ ] Escribir las pruebas de componentes y el e2e de investigacion de un pago UNKNOWN.
-- [ ] Verificar typecheck, lint y todas las suites de pruebas con los comandos de verificacion del proyecto, y comprobar el comportamiento de la fase en la app en ejecucion. Corregir los problemas si los hay.
+- [x] Implementar `GET /v1/payments` con filtros y paginacion y `GET /v1/payments/{id}/timeline` en la API, y actualizar `contracts/openapi/nexo.yaml`.
+- [x] Crear `web/` con Vite, TypeScript, Tailwind, TanStack Query y el cliente API generado desde OpenAPI.
+- [x] Implementar el layout con navegacion, login OIDC, `SandboxBanner` y manejo de sesion y errores.
+- [x] Implementar `PaymentsPage` con filtros, paginacion por cursor, `EmptyState` y `ErrorState`.
+- [x] Implementar `PaymentDetailPage` con resumen, timeline, intentos, ledger y webhooks y `PendingStatusBadge`.
+- [x] Escribir las pruebas de componentes y el e2e de investigacion de un pago UNKNOWN.
+- [x] Verificar typecheck, lint y todas las suites de pruebas con los comandos de verificacion del proyecto, y comprobar el comportamiento de la fase en la app en ejecucion. Corregir los problemas si los hay.
 
 ### Phase 2: Ledger, conciliacion, proveedores y acciones por rol
 
@@ -101,6 +108,6 @@ Entrega las vistas de ledger, runs y discrepancias de conciliacion, salud de pro
 
 ## Next step
 
-Run `/openspec-apply-change` to implement the first phase.
+Implementar la Fase 2: ledger, conciliacion, proveedores, webhooks y riesgo con acciones por rol.
 
 Investigar un pago UNKNOWN sin tocarlo: claridad total y botones solo para quien puede. 🐢 💨

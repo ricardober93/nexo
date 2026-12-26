@@ -12,6 +12,13 @@ SELECT id, tenant_id, payment_id, attempt_id, provider_id, type, idempotency_key
 FROM payments_provider_operations
 WHERE tenant_id = $1 AND attempt_id = $2;
 
+-- name: ListProviderOperationsByPayment :many
+SELECT id, tenant_id, payment_id, attempt_id, provider_id, type, idempotency_key,
+       request_hash, state, provider_reference, error_class, started_at, finished_at
+FROM payments_provider_operations
+WHERE tenant_id = $1 AND payment_id = $2
+ORDER BY started_at ASC, id ASC;
+
 -- name: FinishProviderOperationByAttempt :execrows
 UPDATE payments_provider_operations
 SET state = $3,

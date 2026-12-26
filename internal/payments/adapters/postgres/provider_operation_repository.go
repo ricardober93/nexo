@@ -92,3 +92,23 @@ func (r *ProviderOperationRepository) GetByAttempt(ctx context.Context, tenantID
 	}
 	return toDomainProviderOperation(row), nil
 }
+
+// ListByPayment returns the provider operations of a payment in chronological
+// order, scoped to its tenant.
+func (r *ProviderOperationRepository) ListByPayment(ctx context.Context, tenantID, paymentID string) ([]application.ProviderOperation, error) {
+	if err := postgres.RequireTenant(tenantID); err != nil {
+		return nil, err
+	}
+	rows, err := r.queries(ctx).ListProviderOperationsByPayment(ctx, paymentstore.ListProviderOperationsByPaymentParams{
+		TenantID:  tenantID,
+		PaymentID: paymentID,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list provider operations: %w", err)
+	}
+	out := make([]application.ProviderOperation, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, toDomainProviderOperation(row))
+	}
+	return out, nil
+}

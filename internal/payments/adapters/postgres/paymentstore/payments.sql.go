@@ -444,6 +444,222 @@ func (q *Queries) ListAttemptsAfter(ctx context.Context, arg ListAttemptsAfterPa
 	return items, nil
 }
 
+const listPayments = `-- name: ListPayments :many
+SELECT id, tenant_id, merchant_id, amount_minor, currency, status,
+       captured_minor, refunded_minor, refunded_reserved_minor,
+       pending_operation, pending_attempt_id,
+       reference, version, created_at, updated_at
+FROM payments_payment_intents
+WHERE tenant_id = $1
+  AND ($2::text = '' OR status = $2)
+  AND ($3::text = '' OR merchant_id = $3)
+  AND ($4::timestamptz IS NULL OR created_at >= $4)
+  AND ($5::timestamptz IS NULL OR created_at < $5)
+ORDER BY created_at DESC, id DESC
+LIMIT $6
+`
+
+type ListPaymentsParams struct {
+	TenantID    string
+	Status      string
+	MerchantID  string
+	CreatedFrom *time.Time
+	CreatedTo   *time.Time
+	Limit       int32
+}
+
+type ListPaymentsRow struct {
+	ID                    string
+	TenantID              string
+	MerchantID            string
+	AmountMinor           int64
+	Currency              string
+	Status                string
+	CapturedMinor         int64
+	RefundedMinor         int64
+	RefundedReservedMinor int64
+	PendingOperation      string
+	PendingAttemptID      string
+	Reference             string
+	Version               int64
+	CreatedAt             time.Time
+	UpdatedAt             time.Time
+}
+
+func (q *Queries) ListPayments(ctx context.Context, arg ListPaymentsParams) ([]ListPaymentsRow, error) {
+	rows, err := q.db.Query(ctx, listPayments,
+		arg.TenantID,
+		arg.Status,
+		arg.MerchantID,
+		arg.CreatedFrom,
+		arg.CreatedTo,
+		arg.Limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListPaymentsRow{}
+	for rows.Next() {
+		var i ListPaymentsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.TenantID,
+			&i.MerchantID,
+			&i.AmountMinor,
+			&i.Currency,
+			&i.Status,
+			&i.CapturedMinor,
+			&i.RefundedMinor,
+			&i.RefundedReservedMinor,
+			&i.PendingOperation,
+			&i.PendingAttemptID,
+			&i.Reference,
+			&i.Version,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPaymentsAfter = `-- name: ListPaymentsAfter :many
+SELECT id, tenant_id, merchant_id, amount_minor, currency, status,
+       captured_minor, refunded_minor, refunded_reserved_minor,
+       pending_operation, pending_attempt_id,
+       reference, version, created_at, updated_at
+FROM payments_payment_intents
+WHERE tenant_id = $1
+  AND ($2::text = '' OR status = $2)
+  AND ($3::text = '' OR merchant_id = $3)
+  AND ($4::timestamptz IS NULL OR created_at >= $4)
+  AND ($5::timestamptz IS NULL OR created_at < $5)
+  AND (created_at, id) < ($6::timestamptz, $7::text)
+ORDER BY created_at DESC, id DESC
+LIMIT $8
+`
+
+type ListPaymentsAfterParams struct {
+	TenantID    string
+	Status      string
+	MerchantID  string
+	CreatedFrom *time.Time
+	CreatedTo   *time.Time
+	CursorAt    time.Time
+	CursorID    string
+	Limit       int32
+}
+
+type ListPaymentsAfterRow struct {
+	ID                    string
+	TenantID              string
+	MerchantID            string
+	AmountMinor           int64
+	Currency              string
+	Status                string
+	CapturedMinor         int64
+	RefundedMinor         int64
+	RefundedReservedMinor int64
+	PendingOperation      string
+	PendingAttemptID      string
+	Reference             string
+	Version               int64
+	CreatedAt             time.Time
+	UpdatedAt             time.Time
+}
+
+func (q *Queries) ListPaymentsAfter(ctx context.Context, arg ListPaymentsAfterParams) ([]ListPaymentsAfterRow, error) {
+	rows, err := q.db.Query(ctx, listPaymentsAfter,
+		arg.TenantID,
+		arg.Status,
+		arg.MerchantID,
+		arg.CreatedFrom,
+		arg.CreatedTo,
+		arg.CursorAt,
+		arg.CursorID,
+		arg.Limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListPaymentsAfterRow{}
+	for rows.Next() {
+		var i ListPaymentsAfterRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.TenantID,
+			&i.MerchantID,
+			&i.AmountMinor,
+			&i.Currency,
+			&i.Status,
+			&i.CapturedMinor,
+			&i.RefundedMinor,
+			&i.RefundedReservedMinor,
+			&i.PendingOperation,
+			&i.PendingAttemptID,
+			&i.Reference,
+			&i.Version,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listStatusHistory = `-- name: ListStatusHistory :many
+SELECT id, tenant_id, payment_id, attempt_id, from_status, to_status, reason, occurred_at
+FROM payments_status_history
+WHERE tenant_id = $1 AND payment_id = $2
+ORDER BY occurred_at ASC, id ASC
+`
+
+type ListStatusHistoryParams struct {
+	TenantID  string
+	PaymentID string
+}
+
+func (q *Queries) ListStatusHistory(ctx context.Context, arg ListStatusHistoryParams) ([]PaymentsStatusHistory, error) {
+	rows, err := q.db.Query(ctx, listStatusHistory, arg.TenantID, arg.PaymentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []PaymentsStatusHistory{}
+	for rows.Next() {
+		var i PaymentsStatusHistory
+		if err := rows.Scan(
+			&i.ID,
+			&i.TenantID,
+			&i.PaymentID,
+			&i.AttemptID,
+			&i.FromStatus,
+			&i.ToStatus,
+			&i.Reason,
+			&i.OccurredAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const reservePaymentRefund = `-- name: ReservePaymentRefund :one
 UPDATE payments_payment_intents
 SET refunded_reserved_minor = refunded_reserved_minor + $3,

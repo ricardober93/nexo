@@ -209,6 +209,27 @@ func (s *WebhookService) ListDeliveries(ctx context.Context, q ListDeliveriesQue
 	return page, nil
 }
 
+// ListDeliveriesByPayment returns the deliveries of events that belong to a
+// payment, scoped to its tenant and ordered chronologically.
+func (s *WebhookService) ListDeliveriesByPayment(ctx context.Context, tenantID, paymentID string) ([]domain.Delivery, error) {
+	if tenantID == "" || paymentID == "" {
+		return nil, fmt.Errorf("%w: tenant and payment are required", domain.ErrInvalidArgument)
+	}
+	var rows []domain.Delivery
+	err := s.uow.WithinTenantTx(ctx, tenantID, func(ctx context.Context) error {
+		var listErr error
+		rows, listErr = s.deliveries.ListDeliveriesByPayment(ctx, tenantID, paymentID)
+		return listErr
+	})
+	if err != nil {
+		return nil, err
+	}
+	if rows == nil {
+		rows = []domain.Delivery{}
+	}
+	return rows, nil
+}
+
 // ReplayDelivery resets a delivery to PENDING keeping its event ID and records
 // an audit entry with actor and reason.
 func (s *WebhookService) ReplayDelivery(ctx context.Context, tenantID, deliveryID, actor, reason string) (domain.Delivery, error) {

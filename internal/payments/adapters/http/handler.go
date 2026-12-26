@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -47,7 +48,9 @@ func NewHandler(service *application.PaymentService, riskReader application.Risk
 // Register adds the payment routes to the given router.
 func (h *Handler) Register(r chi.Router) {
 	r.Post("/payments", h.createPayment)
+	r.Get("/payments", h.listPayments)
 	r.Get("/payments/{id}", h.getPayment)
+	r.Get("/payments/{id}/timeline", h.getPaymentTimeline)
 	r.Post("/payments/{id}/authorize", h.authorizePayment)
 	r.Post("/payments/{id}/risk-review", h.reviewRisk)
 	r.Post("/payments/{id}/capture", h.capturePayment)
@@ -101,6 +104,96 @@ func (h *Handler) createPayment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.writePaymentResult(w, r, result, h.presenter.Created)
+}
+
+func (h *Handler) listPayments(w http.ResponseWriter, r *http.Request) {
+	principal, ok := auth.PrincipalFrom(r.Context())
+	if !ok {
+		writeUnauthorized(w, r)
+		return
+	}
+	if !h.authorize(w, r, identitydomain.ScopePaymentsRead) {
+		return
+	}
+	if h.rejectTenantOverride(w, r, principal.TenantID, "") {
+		return
+	}
+
+	query := r.URL.Query()
+	limit := 0
+	if raw := query.Get("limit"); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed < minLimit || parsed > maxLimit {
+			writeProblem(w, r, http.StatusBadRequest, "INVALID_REQUEST", "Invalid request", "limit must be an integer between 1 and 100")
+			return
+		}
+		limit = parsed
+	}
+	status := query.Get("status")
+	if status != "" && !domain.PaymentStatus(status).IsValid() {
+		writeProblem(w, r, http.StatusBadRequest, "INVALID_REQUEST", "Invalid request", "status must be a valid payment status")
+		return
+	}
+	createdFrom, ok := parseTimeQuery(w, r, query.Get("created_from"), "created_from")
+	if !ok {
+		return
+	}
+	createdTo, ok := parseTimeQuery(w, r, query.Get("created_to"), "created_to")
+	if !ok {
+		return
+	}
+	if createdFrom != nil && createdTo != nil && createdFrom.After(*createdTo) {
+		writeProblem(w, r, http.StatusBadRequest, "INVALID_REQUEST", "Invalid request", "created_from must not be after created_to")
+		return
+	}
+
+	page, err := h.service.ListPayments(r.Context(), application.ListPaymentsQuery{
+		TenantID:    principal.TenantID,
+		Status:      status,
+		MerchantID:  query.Get("merchant_id"),
+		CreatedFrom: createdFrom,
+		CreatedTo:   createdTo,
+		Cursor:      query.Get("cursor"),
+		Limit:       limit,
+	})
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, toPaymentsPageResponse(page))
+}
+
+func parseTimeQuery(w http.ResponseWriter, r *http.Request, raw, name string) (*time.Time, bool) {
+	if raw == "" {
+		return nil, true
+	}
+	parsed, err := time.Parse(time.RFC3339Nano, raw)
+	if err != nil {
+		writeProblem(w, r, http.StatusBadRequest, "INVALID_REQUEST", "Invalid request", name+" must be an RFC 3339 timestamp")
+		return nil, false
+	}
+	utc := parsed.UTC()
+	return &utc, true
+}
+
+func (h *Handler) getPaymentTimeline(w http.ResponseWriter, r *http.Request) {
+	principal, ok := auth.PrincipalFrom(r.Context())
+	if !ok {
+		writeUnauthorized(w, r)
+		return
+	}
+	if !h.authorize(w, r, identitydomain.ScopePaymentsRead) {
+		return
+	}
+	if h.rejectTenantOverride(w, r, principal.TenantID, "") {
+		return
+	}
+	timeline, err := h.service.GetPaymentTimeline(r.Context(), principal.TenantID, chi.URLParam(r, "id"))
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, toPaymentTimelineResponse(timeline))
 }
 
 func (h *Handler) getPayment(w http.ResponseWriter, r *http.Request) {

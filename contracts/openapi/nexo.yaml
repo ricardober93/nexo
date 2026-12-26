@@ -94,6 +94,59 @@ paths:
         '503':
           $ref: '#/components/responses/Problem'
   /v1/payments:
+    get:
+      operationId: listPayments
+      summary: Lista los pagos del tenant autenticado con filtros y paginacion
+      description: |
+        Devuelve los pagos del tenant derivado del principal autenticado, ordenados
+        por created_at DESC, id DESC. El cursor es opaco y se obtiene en next_cursor.
+      security:
+        - bearerAuth: []
+        - apiKeyAuth: []
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/PaymentStatus'
+        - name: merchant_id
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: created_from
+          in: query
+          required: false
+          description: Inicio inclusivo del rango de creacion en RFC 3339
+          schema:
+            type: string
+            format: date-time
+        - name: created_to
+          in: query
+          required: false
+          description: Fin exclusivo del rango de creacion en RFC 3339
+          schema:
+            type: string
+            format: date-time
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Pagina de pagos
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentsPage'
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/Problem'
     post:
       operationId: createPayment
       summary: Crea una intencion de pago en estado CREATED
@@ -154,6 +207,36 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Payment'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/Problem'
+  /v1/payments/{id}/timeline:
+    get:
+      operationId: getPaymentTimeline
+      summary: Devuelve la linea de tiempo de investigacion de un pago
+      description: |
+        Agrega transiciones de estado, intentos, operaciones de proveedor,
+        asientos contables, entregas de webhook y la decision de ruteo del pago,
+        siempre acotado al tenant autenticado.
+      security:
+        - bearerAuth: []
+        - apiKeyAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PaymentId'
+      responses:
+        '200':
+          description: Linea de tiempo del pago
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentTimeline'
         '401':
           $ref: '#/components/responses/Problem'
         '403':
@@ -1426,6 +1509,98 @@ components:
           format: date-time
         risk:
           $ref: '#/components/schemas/RiskAssessment'
+    PaymentsPage:
+      type: object
+      additionalProperties: false
+      required: [data]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/Payment'
+        next_cursor:
+          type: string
+    StatusTransition:
+      type: object
+      additionalProperties: false
+      required: [id, payment_id, to_status, reason, occurred_at]
+      properties:
+        id:
+          type: string
+        payment_id:
+          type: string
+        attempt_id:
+          type: string
+        from_status:
+          type: string
+        to_status:
+          $ref: '#/components/schemas/PaymentStatus'
+        reason:
+          type: string
+        occurred_at:
+          type: string
+          format: date-time
+    ProviderOperation:
+      type: object
+      additionalProperties: false
+      required: [id, payment_id, attempt_id, provider_id, type, state, started_at]
+      properties:
+        id:
+          type: string
+        payment_id:
+          type: string
+        attempt_id:
+          type: string
+        provider_id:
+          type: string
+        type:
+          type: string
+          enum: [AUTHORIZE, CAPTURE, CANCEL]
+        state:
+          type: string
+          enum: [PENDING, SUCCEEDED, FAILED, UNKNOWN]
+        provider_reference:
+          type: string
+        error_class:
+          type: string
+        started_at:
+          type: string
+          format: date-time
+        finished_at:
+          type: string
+          format: date-time
+    PaymentTimeline:
+      type: object
+      additionalProperties: false
+      required:
+        - transitions
+        - attempts
+        - provider_operations
+        - ledger_entries
+        - webhook_deliveries
+      properties:
+        transitions:
+          type: array
+          items:
+            $ref: '#/components/schemas/StatusTransition'
+        attempts:
+          type: array
+          items:
+            $ref: '#/components/schemas/PaymentAttempt'
+        provider_operations:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProviderOperation'
+        ledger_entries:
+          type: array
+          items:
+            $ref: '#/components/schemas/LedgerEntry'
+        webhook_deliveries:
+          type: array
+          items:
+            $ref: '#/components/schemas/WebhookDelivery'
+        routing_decision:
+          $ref: '#/components/schemas/RoutingDecision'
     RiskExplanation:
       type: object
       additionalProperties: false

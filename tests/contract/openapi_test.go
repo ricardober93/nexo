@@ -377,4 +377,42 @@ func TestOpenAPISchemasValidateRepresentativePayloads(t *testing.T) {
 	if err := problemSchema.Value.VisitJSON(invalidProblem); err == nil {
 		t.Fatal("Problem payload without type and code was accepted")
 	}
+
+	timelineSchema := doc.Components.Schemas["PaymentTimeline"]
+	if timelineSchema == nil || timelineSchema.Value == nil {
+		t.Fatal("components.schemas.PaymentTimeline is missing")
+	}
+	validTimeline := map[string]any{
+		"transitions": []any{map[string]any{
+			"id": "his_01", "payment_id": "pay_01", "from_status": "CREATED",
+			"to_status": "UNKNOWN", "reason": "authorization_unknown",
+			"occurred_at": "2026-12-26T10:00:00Z",
+		}},
+		"attempts": []any{},
+		"provider_operations": []any{map[string]any{
+			"id": "pop_01", "payment_id": "pay_01", "attempt_id": "att_01",
+			"provider_id": "alpha-pay", "type": "AUTHORIZE", "state": "UNKNOWN",
+			"started_at": "2026-12-26T10:00:00Z",
+		}},
+		"ledger_entries":     []any{},
+		"webhook_deliveries": []any{},
+	}
+	if err := timelineSchema.Value.VisitJSON(validTimeline); err != nil {
+		t.Fatalf("valid PaymentTimeline payload rejected: %v", err)
+	}
+	invalidTimeline := map[string]any{
+		"transitions": []any{},
+		"attempts":    []any{},
+	}
+	if err := timelineSchema.Value.VisitJSON(invalidTimeline); err == nil {
+		t.Fatal("PaymentTimeline without provider_operations, ledger_entries and webhook_deliveries was accepted")
+	}
+
+	paymentsPageSchema := doc.Components.Schemas["PaymentsPage"]
+	if paymentsPageSchema == nil || paymentsPageSchema.Value == nil {
+		t.Fatal("components.schemas.PaymentsPage is missing")
+	}
+	if err := paymentsPageSchema.Value.VisitJSON(map[string]any{"data": []any{validPayment}}); err != nil {
+		t.Fatalf("valid PaymentsPage payload rejected: %v", err)
+	}
 }
