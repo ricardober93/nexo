@@ -9,6 +9,13 @@ created_by:
     name: "DeepSeek V4.1 Flash"
     version: "1214"
     reasoning_effort: "high"
+implemented_by:
+  tool: "OpenCode"
+  model:
+    name: "DeepSeek V4.1 Flash"
+    version: "1214"
+    reasoning_effort: "high"
+last_implementation_at: "2026-12-26T20:53:06Z"
 ---
 
 # Ingenieria del caos
@@ -58,12 +65,12 @@ func (e *Env) AssertFinancialInvariants(t *testing.T) InvariantReport
 
 - Los experimentos de esta fase son las propias pruebas: un timeout tras la autorizacion deja UNKNOWN, la recuperacion lo pasa a AUTHORIZED y existe una sola autorizacion externa; un timeout tras la captura produce un solo asiento; con Kafka detenido no se pierden eventos y los consumidores procesan una sola vez al volver; un worker de webhooks reiniciado completa la entrega sin duplicar el evento; el arnes rechaza cualquier destino externo.
 
-- [ ] Implementar el arnes `tests/chaos/harness` con Testcontainers, Toxiproxy, simuladores, Kafka y verificacion de invariantes por API.
-- [ ] Implementar los experimentos de timeout tras autorizacion y tras captura con medicion del tiempo de recuperacion.
-- [ ] Implementar los experimentos de Kafka detenido y reinicio del worker de webhooks.
-- [ ] Anadir la comprobacion de destinos locales que falla si el arnes apunta a una direccion externa.
-- [ ] Escribir el comando y la documentacion para ejecutar los experimentos en local y en CI.
-- [ ] Verificar typecheck, lint y todas las suites de pruebas con los comandos de verificacion del proyecto, y comprobar el comportamiento de la fase en la app en ejecucion. Corregir los problemas si los hay.
+- [x] Implementar el arnes `tests/chaos/harness` con Testcontainers, Toxiproxy, simuladores, Kafka y verificacion de invariantes por API.
+- [x] Implementar los experimentos de timeout tras autorizacion y tras captura con medicion del tiempo de recuperacion.
+- [x] Implementar los experimentos de Kafka detenido y reinicio del worker de webhooks.
+- [x] Anadir la comprobacion de destinos locales que falla si el arnes apunta a una direccion externa.
+- [x] Escribir el comando y la documentacion para ejecutar los experimentos en local y en CI.
+- [x] Verificar typecheck, lint y todas las suites de pruebas con los comandos de verificacion del proyecto, y comprobar el comportamiento de la fase en la app en ejecucion. Corregir los problemas si los hay.
 
 ### Phase 2: Duplicacion, latencia, desorden y reportes
 
@@ -97,6 +104,6 @@ func (r Report) WriteMarkdown(w io.Writer) error
 
 ## Next step
 
-Run `/openspec-apply-change` to implement the first phase.
+Implementar la Fase 2: experimentos de duplicacion de eventos, latencia superior al deadline y eventos desordenados, generador de reportes Markdown y publicacion de resultados reales en `docs/benchmarks/chaos/README.md`.
 
 Rompemos todo a proposito y el dinero sigue cuadrando. 🐢 💨
