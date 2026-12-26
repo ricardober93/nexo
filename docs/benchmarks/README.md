@@ -81,6 +81,18 @@ Todas las ejecuciones siguientes se hicieron en un Apple M1 Pro (10 CPUs, 16 GB 
 
 La linea base usa 2 VUs con 0.5 s de pausa por iteracion, por lo que el throughput esta limitado por el tiempo de pensamiento y no mide la capacidad maxima. Las diferencias entre ambas ejecuciones estan dentro del ruido de una corrida corta y no demuestran por si solas el efecto de la optimizacion. La ejecucion previa uso el limite de tasa por defecto (600) y la posterior `NEXO_RATE_LIMIT_REQUESTS=600000`; con 281 solicitudes el limite no fue restrictivo en ninguna de las dos.
 
+### Carga sostenida de 60 minutos
+
+([Reporte](reports/sustained-20261226T230026Z.md), commit `7736654`.) 1 VU durante 60 minutos completos con 1 s de pausa por iteracion:
+
+- 3,436 iteraciones y 17,177 solicitudes HTTP; 4.77 req/s; tasa de errores 0.000058 (1 solicitud fallida de 17,177 y 1 fallo de creacion de 3,436 checks; umbrales de k6 cumplidos con checks 99.99%).
+- Latencia extremo a extremo p50 7.28 ms, p95 21.92 ms, p99 28.24 ms (maxima 773.46 ms); interna p50 2.52 ms, p95 4.78 ms, p99 4.98 ms; externa p50 5.01 ms, p95 9.53 ms, p99 9.93 ms.
+- CPU 169.95 s, memoria 22.63 MB, GC 1221 ciclos, conexiones SQL maximas 3.
+- Outbox pendientes maximos 2 con antiguedad maxima 1.04 s; el worker sostuvo el ritmo durante toda la ventana.
+- Invariantes cumplidas: 3,435 pagos, 3,435 asientos y 6,870 operaciones externas verificadas.
+
+La ventana completa de 60 minutos se ejecuto con 1 VU y 4.77 req/s; no es una prueba de capacidad maxima. El reporte mantiene los objetivos de laboratorio etiquetados como referencia y solo publica los valores medidos.
+
 ### Estres
 
 ([Reporte](reports/stress-20261226T215541Z.md), commit `c203f0d`.) Rampa de 5, 15 y 30 VUs (30 s por escalon, bajada de 20 s, 110 s en total) con 0.05 s de pausa:
@@ -122,7 +134,7 @@ Otros benchmarks de Go medidos tras la optimizacion (Apple M1 Pro):
 
 ## Limitaciones
 
-- Los objetivos de laboratorio (500 req/s, p95 interno menor a 200 ms, 60 minutos y 90% de cobertura) siguen etiquetados como objetivos de referencia en los reportes; solo se publican los valores medidos.
+- Los objetivos de laboratorio (500 req/s, p95 interno menor a 200 ms, 60 minutos y 90% de cobertura) siguen etiquetados como objetivos de referencia en los reportes; solo se publican los valores medidos. La ventana sostenida de 60 minutos se ejecuto completa, pero con 1 VU y 4.77 req/s, no como prueba de capacidad maxima.
 - Los escenarios locales usan proveedores simulados sincronicos: las respuestas `202` y la tasa de finalizacion asincrona no se ejercitan (aceptadas y completadas son 0 en estas corridas); el flujo k6 las soporta si un proveedor responde de forma asincrona.
 - El estres llega hasta 30 VUs y no encontro degradacion HTTP; si expuso backlog en el outbox. No se optimizo el worker ni se probaron cargas mayores.
 - El perfilado con pprof solo se habilita en el stack local de benchmarks mediante `NEXO_PROFILE_ADDR`; no se expone en otros entornos.

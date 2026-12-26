@@ -1,0 +1,38 @@
+{
+  "scenario": "sustained",
+  "date": "2026-12-26T23:00:26Z",
+  "hardware": "Apple M1 Pro, 10 CPUs, 16.0 GB RAM, Darwin 27.2.0",
+  "version": "go1.27.5 commit=7736654 k6=v2.4.0",
+  "configuration": "vus=1 duration=60m minutes=60 think_time_s=1 provider_timeout_ms=5000 rate_limit_requests=600000 compose_project=nexo-bench scenario=sustained",
+  "metrics": {
+    "throughput_rps": 4.7701749734366,
+    "p50_ms": 7.284,
+    "p95_ms": 21.9172,
+    "p99_ms": 28.23872,
+    "error_rate": 0.00005821738371077604,
+    "internal_p50_ms": 2.52,
+    "internal_p95_ms": 4.78,
+    "internal_p99_ms": 4.98,
+    "external_p50_ms": 5.01,
+    "external_p95_ms": 9.53,
+    "external_p99_ms": 9.93,
+    "async_accepted": 0,
+    "async_completed": 0,
+    "async_completion_rate": 0,
+    "async_completion_p95_ms": 0,
+    "cpu_seconds": 169.9505613966381,
+    "memory_mb": 22.63111114501953,
+    "gc_cycles": 1220.712578854743,
+    "db_connections": 3,
+    "outbox_pending": 2,
+    "outbox_oldest_age_seconds": 1.037153,
+    "degradation_point": null
+  },
+  "invariants": {
+    "payments_checked": 3435,
+    "ledger_entries_checked": 3435,
+    "external_operations_checked": 6870,
+    "violations": []
+  },
+  "comparison": null
+}
