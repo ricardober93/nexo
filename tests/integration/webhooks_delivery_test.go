@@ -224,8 +224,19 @@ func TestWebhookReplayAuditAndHardening(t *testing.T) {
 	if err := consumer.Process(ctx, event, inbox.NewWebhookDispatcherHandler(pool)); err != nil {
 		t.Fatalf("Process() unexpected error = %v", err)
 	}
+	metricsText, err := svc.MetricsText(ctx)
+	if err != nil {
+		t.Fatalf("MetricsText() unexpected error = %v", err)
+	}
+	if !strings.Contains(metricsText, `nexo_webhook_deliveries_pending{endpoint_id="`+endpoint.ID+`"} 1`) {
+		t.Fatalf("metrics pending missing: %s", metricsText)
+	}
 	if _, err := svc.DispatchPending(ctx, 10); err != nil {
 		t.Fatalf("DispatchPending() unexpected error = %v", err)
+	}
+	metricsText, _ = svc.MetricsText(ctx)
+	if !strings.Contains(metricsText, `nexo_webhook_deliveries_dead{endpoint_id="`+endpoint.ID+`"} 1`) {
+		t.Fatalf("metrics dead missing: %s", metricsText)
 	}
 	deliveryID := scalarString(t, `SELECT id FROM webhooks_deliveries WHERE tenant_id = $1 AND endpoint_id = $2 AND event_id = $3`, tenantID, endpoint.ID, event.ID)
 	if got := scalarString(t, `SELECT status FROM webhooks_deliveries WHERE tenant_id = $1 AND id = $2`, tenantID, deliveryID); got != "DEAD" {
@@ -303,6 +314,49 @@ func TestWebhookReplayAuditAndHardening(t *testing.T) {
 	}
 	if got := scalarString(t, `SELECT last_error FROM webhooks_deliveries WHERE tenant_id = $1 AND endpoint_id = $2 AND event_id = $3`, tenantID, rebindEndpoint.ID, rebindEvent.ID); !strings.Contains(got, "not allowed") {
 		t.Fatalf("rebind last_error = %q, want not allowed", got)
+	}
+
+	// Merchant isolation: an event from another merchant creates no delivery.
+	otherMerchantEndpoint, _, err := svc.RegisterEndpoint(ctx, webhookapplication.RegisterEndpointCommand{
+		TenantID: tenantID, MerchantID: "mer_other", URL: receiver.URL + "/other", EventTypes: []string{"payment.captured.v1"},
+	})
+	if err != nil {
+		t.Fatalf("RegisterEndpoint(other merchant) unexpected error = %v", err)
+	}
+	otherMerchantEvent := event
+	otherMerchantEvent.ID = "evt_other_" + tenantID
+	otherMerchantEvent.Payload = []byte(`{"payment_id":"pay_other","merchant_id":"mer_unrelated","status":"CAPTURED"}`)
+	if err := consumer.Process(ctx, otherMerchantEvent, inbox.NewWebhookDispatcherHandler(pool)); err != nil {
+		t.Fatalf("Process(other merchant) unexpected error = %v", err)
+	}
+	if got := scalarInt(t, `SELECT count(*) FROM webhooks_deliveries WHERE tenant_id = $1 AND endpoint_id = $2 AND event_id = $3`, tenantID, otherMerchantEndpoint.ID, otherMerchantEvent.ID); got != 0 {
+		t.Fatalf("cross-merchant deliveries = %d, want 0", got)
+	}
+
+	// Redirects are not followed: a 302 fails the attempt.
+	redirectTarget := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }))
+	defer redirectTarget.Close()
+	redirectServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, redirectTarget.URL+"/private", http.StatusFound)
+	}))
+	defer redirectServer.Close()
+	redirectEndpoint, _, err := svc.RegisterEndpoint(ctx, webhookapplication.RegisterEndpointCommand{
+		TenantID: tenantID, MerchantID: merchantID, URL: redirectServer.URL + "/redirect", EventTypes: []string{"payment.captured.v1"},
+	})
+	if err != nil {
+		t.Fatalf("RegisterEndpoint(redirect) unexpected error = %v", err)
+	}
+	redirectEvent := event
+	redirectEvent.ID = "evt_redirect_" + tenantID
+	redirectEvent.Payload = []byte(`{"payment_id":"pay_redirect","merchant_id":"` + merchantID + `","status":"CAPTURED"}`)
+	if err := consumer.Process(ctx, redirectEvent, inbox.NewWebhookDispatcherHandler(pool)); err != nil {
+		t.Fatalf("Process(redirect) unexpected error = %v", err)
+	}
+	if _, err := svc.DispatchPending(ctx, 10); err != nil {
+		t.Fatalf("DispatchPending(redirect) unexpected error = %v", err)
+	}
+	if got := scalarString(t, `SELECT status FROM webhooks_deliveries WHERE tenant_id = $1 AND endpoint_id = $2 AND event_id = $3`, tenantID, redirectEndpoint.ID, redirectEvent.ID); got == "DELIVERED" {
+		t.Fatalf("redirect delivery status = %s, want failure", got)
 	}
 }
 
@@ -426,6 +480,21 @@ func TestWebhookAPIWorkerRestartAndOutboxDelivery(t *testing.T) {
 	})
 	if got := scalarInt(t, `SELECT attempts FROM webhooks_deliveries WHERE tenant_id = $1 AND endpoint_id = $2 AND event_id = $3`, tenantID, registered.Endpoint.ID, eventID); got != 2 {
 		t.Fatalf("delivery attempts after restart = %d, want 2", got)
+	}
+	viewerResp := api.doNoAuth(http.MethodPost, "/_dev/tokens", map[string]any{
+		"tenant_id": tenantID, "subject": "viewer-1", "roles": []string{"viewer"},
+	})
+	var viewerPayload struct {
+		Token string `json:"token"`
+	}
+	_ = json.Unmarshal(viewerResp.Body, &viewerPayload)
+	replayResp := api.doRequest(http.MethodPost, "/v1/webhooks/deliveries/"+scalarString(t, `SELECT id FROM webhooks_deliveries WHERE tenant_id = $1 AND endpoint_id = $2 AND event_id = $3`, tenantID, registered.Endpoint.ID, eventID)+"/replay", map[string]any{"reason": "viewer"}, viewerPayload.Token, nil)
+	if replayResp.Status != http.StatusForbidden {
+		t.Fatalf("viewer replay status = %d, want 403 body=%s", replayResp.Status, replayResp.Body)
+	}
+	metricsResp := api.doNoAuth(http.MethodGet, "/metrics", nil)
+	if metricsResp.Status != http.StatusOK || !strings.Contains(string(metricsResp.Body), "nexo_webhook_delivery_attempts_total") {
+		t.Fatalf("metrics status = %d body=%s", metricsResp.Status, metricsResp.Body)
 	}
 	listResp := api.doRequest(http.MethodGet, "/v1/webhooks/deliveries?endpoint_id="+registered.Endpoint.ID, nil, tokenPayload.Token, nil)
 	if listResp.Status != http.StatusOK {

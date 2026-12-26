@@ -36,6 +36,7 @@ type Delivery struct {
 	NextAttemptAt  time.Time
 	LastStatusCode int
 	LastError      string
+	LastDurationMS int64
 	CreatedAt      time.Time
 	DeliveredAt    *time.Time
 }

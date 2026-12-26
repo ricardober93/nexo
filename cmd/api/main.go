@@ -251,9 +251,14 @@ func buildRouter(
 	r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
-	r.Get("/metrics", func(w http.ResponseWriter, _ *http.Request) {
+	r.Get("/metrics", func(w http.ResponseWriter, r *http.Request) {
+		text, err := webhookHandler.MetricsText(r.Context())
+		if err != nil {
+			problem.Write(w, r, problem.Problem{Status: http.StatusInternalServerError, Code: "INTERNAL_ERROR", Title: "Internal error", Detail: "metrics unavailable"})
+			return
+		}
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
-		_, _ = w.Write([]byte(webhookHandler.MetricsText()))
+		_, _ = w.Write([]byte(text))
 	})
 	r.Get("/readyz", func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)

@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ricardober93/nexo/internal/platform/observability"
 	"github.com/ricardober93/nexo/internal/webhooks/domain"
 )
 
@@ -277,10 +278,12 @@ func (s *WebhookService) DispatchPending(ctx context.Context, limit int) (Dispat
 		}
 		timestamp := now.Unix()
 		signature := domain.Sign(secret, timestamp, delivery.Payload)
+		startedAt := time.Now()
 		result := s.dispatcher.Send(ctx, target, domain.DeliveryRequest{
 			EventID: delivery.EventID, EventType: delivery.EventType,
 			Payload: delivery.Payload, Timestamp: timestamp, Signature: signature,
 		})
+		delivery.LastDurationMS = time.Since(startedAt).Milliseconds()
 		delivery.Attempts++
 		delivery.LastStatusCode = result.StatusCode
 		if result.Err == nil && result.StatusCode >= 200 && result.StatusCode < 300 {
@@ -292,7 +295,7 @@ func (s *WebhookService) DispatchPending(ctx context.Context, limit int) (Dispat
 		} else {
 			errText := "non-2xx response"
 			if result.Err != nil {
-				errText = result.Err.Error()
+				errText = observability.RedactString(result.Err.Error())
 			}
 			s.applyFailure(&delivery, errText, now)
 			if delivery.Status == domain.DeliveryDead {
@@ -316,20 +319,34 @@ func (s *WebhookService) DispatchPending(ctx context.Context, limit int) (Dispat
 	return report, nil
 }
 
-// MetricsText renders webhook metrics in Prometheus text format.
-func (s *WebhookService) MetricsText() string {
-	s.metricsMu.Lock()
-	defer s.metricsMu.Unlock()
-	var b strings.Builder
-	b.WriteString("# TYPE nexo_webhook_delivery_attempts_total counter\n")
-	for code, count := range s.attempts {
-		fmt.Fprintf(&b, "nexo_webhook_delivery_attempts_total{status_code=\"%d\"} %d\n", code, count)
+// MetricsText renders persisted webhook metrics in Prometheus text format.
+func (s *WebhookService) MetricsText(ctx context.Context) (string, error) {
+	m, err := s.deliveries.Metrics(ctx)
+	if err != nil {
+		return "", err
 	}
-	b.WriteString("# TYPE nexo_webhook_deliveries_dead counter\n")
-	for endpoint, count := range s.dead {
+	var b strings.Builder
+	b.WriteString("# TYPE nexo_webhook_deliveries_pending gauge\n")
+	for endpoint, count := range m.Pending {
+		fmt.Fprintf(&b, "nexo_webhook_deliveries_pending{endpoint_id=\"%s\"} %d\n", endpoint, count)
+	}
+	b.WriteString("# TYPE nexo_webhook_deliveries_dead gauge\n")
+	for endpoint, count := range m.Dead {
 		fmt.Fprintf(&b, "nexo_webhook_deliveries_dead{endpoint_id=\"%s\"} %d\n", endpoint, count)
 	}
-	return b.String()
+	b.WriteString("# TYPE nexo_webhook_delivery_attempts_total counter\n")
+	for code, count := range m.Attempts {
+		fmt.Fprintf(&b, "nexo_webhook_delivery_attempts_total{status_code=\"%d\"} %d\n", code, count)
+	}
+	b.WriteString("# TYPE nexo_webhook_delivery_latency_seconds_sum counter\n")
+	for code, sum := range m.LatencySumMS {
+		fmt.Fprintf(&b, "nexo_webhook_delivery_latency_seconds_sum{status_code=\"%d\"} %g\n", code, float64(sum)/1000.0)
+	}
+	b.WriteString("# TYPE nexo_webhook_delivery_latency_seconds_count counter\n")
+	for code, count := range m.LatencyCount {
+		fmt.Fprintf(&b, "nexo_webhook_delivery_latency_seconds_count{status_code=\"%d\"} %d\n", code, count)
+	}
+	return b.String(), nil
 }
 
 func (s *WebhookService) markFailed(ctx context.Context, delivery *domain.Delivery, status int, cause error, now time.Time) {

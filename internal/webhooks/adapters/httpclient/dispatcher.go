@@ -6,10 +6,12 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/ricardober93/nexo/internal/webhooks/domain"
@@ -54,7 +56,11 @@ func (d *Dispatcher) Send(ctx context.Context, target domain.ResolvedTarget, req
 	httpReq.Header.Set("Nexo-Signature", fmt.Sprintf("t=%d,v1=%s", req.Signature.Timestamp, req.Signature.V1))
 	resp, err := client.Do(httpReq)
 	if err != nil {
-		return domain.DispatchResult{Err: err}
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) {
+			return domain.DispatchResult{Err: fmt.Errorf("webhook request failed: %w", urlErr.Err)}
+		}
+		return domain.DispatchResult{Err: errors.New("webhook request failed")}
 	}
 	defer func() { _ = resp.Body.Close() }()
 	written, copyErr := io.Copy(io.Discard, io.LimitReader(resp.Body, maxResponseBytes+1))

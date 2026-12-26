@@ -2,6 +2,7 @@
 package http
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -33,7 +34,9 @@ func NewHandler(service *application.WebhookService, logger *slog.Logger, author
 }
 
 // MetricsText returns webhook metrics for the /metrics endpoint.
-func (h *Handler) MetricsText() string { return h.service.MetricsText() }
+func (h *Handler) MetricsText(ctx context.Context) (string, error) {
+	return h.service.MetricsText(ctx)
+}
 
 // Register adds webhook routes under /v1.
 func (h *Handler) Register(r chi.Router) {

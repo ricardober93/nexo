@@ -243,8 +243,8 @@ func TestInboxReplayOutboxAuditedAndWebhookDispatcher(t *testing.T) {
 	}
 	if err := execSQLErr(t, `
 		INSERT INTO webhooks_endpoints (id, tenant_id, merchant_id, url, event_types, secret_ciphertext, active, created_at)
-		VALUES ('whe_replay', $1, $2, 'https://example.test/hook', ARRAY['payment.captured.v1'], $3, true, $4)`,
-		tenantID, merchantID, []byte{0}, time.Now().UTC()); err != nil {
+		VALUES ('whe_replay', $1, 'mer_test', 'https://example.test/hook', ARRAY['payment.captured.v1'], $2, true, $3)`,
+		tenantID, []byte{0}, time.Now().UTC()); err != nil {
 		t.Fatalf("insert webhook endpoint: %v", err)
 	}
 

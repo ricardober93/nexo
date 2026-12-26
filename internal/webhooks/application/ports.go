@@ -43,6 +43,16 @@ type DeliveryStore interface {
 	ListDeliveries(ctx context.Context, tenantID string, endpointID, status string, after *DeliveryCursor, limit int) ([]domain.Delivery, error)
 	ListPending(ctx context.Context, now time.Time, limit int) ([]domain.Delivery, error)
 	Update(ctx context.Context, delivery domain.Delivery) error
+	Metrics(ctx context.Context) (DeliveryMetrics, error)
+}
+
+// DeliveryMetrics aggregates delivery metrics from persistence.
+type DeliveryMetrics struct {
+	Pending      map[string]int64
+	Dead         map[string]int64
+	Attempts     map[int]int64
+	LatencySumMS map[int]int64
+	LatencyCount map[int]int64
 }
 
 // Cipher encrypts and decrypts endpoint signing secrets.
